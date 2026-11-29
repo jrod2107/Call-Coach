@@ -4,8 +4,8 @@
    A tag is "pending" until someone marks its label printed. Stock parts are pending from the moment they are
    scanned in; job parts are pending once they are received. Sending the labels builds a PDF (one, two or three
    tags per 4 x 6 inch label, or one tag per 2.25 x 1.25 inch label). On a phone or tablet the labels go as pictures through
-   the Share menu to the printer's own app (FlashLabel Pro), because over Bluetooth the Labeer Y43 only listens to that
-   app, and the app takes pictures but not PDFs. On a computer the file opens in a new tab to print over USB with Labeer's driver.
+   the Share menu to the label printer's own app (the Jadens Printer app for the JADENS JD268BT), because over Bluetooth
+   the printer only listens to its app. On a computer the file opens in a new tab to print over USB with the printer's driver.
 
    A page uses it like this:
      Labels.init({SB, me:()=>profile, rerender, toast, query:()=>search text, loc:()=>location id, changed})
@@ -81,19 +81,19 @@ const checked=r=>st.sel?st.sel.has(r.id):true;
 /* ---------- the list ---------- */
 const tagLayout=()=>{try{const v=localStorage.getItem(KEY);return ['1','2','3','small'].includes(v)?v:'small'}catch(e){return 'small'}};
 const layoutSel=()=>`<select id="tag-layout" aria-label="Labels" style="width:auto"><option value="3" ${tagLayout()==='3'?'selected':''}>3 tags per 4x6 label</option><option value="2" ${tagLayout()==='2'?'selected':''}>2 tags per 4x6 label</option><option value="1" ${tagLayout()==='1'?'selected':''}>1 tag per 4x6 label</option><option value="small" ${tagLayout()==='small'?'selected':''}>Small labels, 2.25 x 1.25 (1 per label)</option></select>`;
-/* Phones and tablets send the labels as pictures through the Share menu, where FlashLabel Pro (the Labeer
+/* Phones and tablets send the labels as pictures through the Share menu, where the label printer's app (Jadens Printer
    printer's app) takes them; it does not take PDFs. Computers print the PDF. Save label file is the fallback. */
 const touch=()=>{try{return matchMedia('(pointer:coarse)').matches}catch(e){return false}};
 const canSharePng=()=>{try{return !!(navigator.canShare&&navigator.canShare({files:[new File(['x'],'t.png',{type:'image/png'})]}))}catch(e){return false}};
 function sendButtons(n){
   const d=n?'':'disabled';
-  if(touch()&&canSharePng())return `<button class="primary" data-lbl="share" ${d}>Send to FlashLabel Pro</button><button data-lbl="save" ${d}>Save label file</button>`;
+  if(touch()&&canSharePng())return `<button class="primary" data-lbl="share" ${d}>Send to printer app</button><button data-lbl="save" ${d}>Save label file</button>`;
   return `<button class="primary" data-lbl="print" ${d}>Print</button><button data-lbl="save" ${d}>Save label file</button>`;
 }
 const howTo=()=>`<details style="margin:0 12px 12px"><summary>How to print</summary>
-  <p><b>On a phone or tablet:</b> tap Send to FlashLabel Pro and pick FlashLabel Pro in the menu that opens. Print from there. Each label goes over as a picture.</p>
-  <p><b>On a computer:</b> plug the Labeer printer in with its USB cable and install Labeer's driver once. Choose Small labels in the box above, then click Print. In the tab that opens, use the system print window (on a Mac in Chrome: "Print using system dialog", or Option+Cmd+P). Pick the Y43 printer, paper size 2.25x1.25", Landscape, Scaling 100%. Save those settings as a preset called Small label so next time you only pick the preset. The browser's own print window can turn the label sideways, so skip it.</p>
-  <p>If FlashLabel Pro is not in the menu, tap Save label file instead and open the file from FlashLabel Pro.</p>
+  <p><b>On a phone or tablet:</b> tap Send to printer app and pick the Jadens Printer app in the menu that opens. Print from there. Each label goes over as a picture.</p>
+  <p><b>On a computer:</b> plug the Jadens printer in with its USB cable and install the Jadens driver once (from Jadens support). Choose Small labels in the box above, then click Print. In the tab that opens, use the system print window (on a Mac in Chrome: "Print using system dialog", or Option+Cmd+P). Pick the Jadens printer, paper size 2.25x1.25", Landscape, Scaling 100%. Save those settings as a preset called Small label so next time you only pick the preset. The browser's own print window can turn the label sideways, so skip it.</p>
+  <p>If the printer app is not in the menu, tap Save label file instead and open the file from the printer app.</p>
   <p>When the labels are out, answer Yes so they leave this list.</p></details>`;
 L.view=function(){
   const rows=shown(),ed=canPrint(),picked=rows.filter(checked),n=st.ask?st.ask.length:0;
@@ -200,7 +200,7 @@ L.buildPdf=function(list,mode){
   out+='trailer\n<< /Size '+(objs.length+1)+' /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF\n';
   return new Blob([out],{type:'application/pdf'});
 };
-/* ---------- the pictures (for FlashLabel Pro) ---------- */
+/* ---------- the pictures (for the printer's phone app) ---------- */
 /* The same layout as the PDF, drawn at the printer's 203 dots per inch: one PNG per 4 x 6 label (or per small label). */
 const DPI=203,K=DPI/72;
 const FONT={F1:'Helvetica, Arial, sans-serif',F2:'bold Helvetica, Arial, sans-serif',F3:'bold "Courier New", Courier, monospace'};
@@ -257,13 +257,13 @@ async function send(list,how){
       const files=pngs.map((b,i)=>new File([b],base+(pngs.length>1?'-'+(i+1):'')+'.png',{type:'image/png'}));
       await navigator.share({files,title:'Labels to print'});return true;
     }catch(e){
-      if(e.name==='AbortError'){toast('Nothing was sent. Tap Send to FlashLabel Pro again, or Save label file.');return false}
+      if(e.name==='AbortError'){toast('Nothing was sent. Tap Send to printer app again, or Save label file.');return false}
       toast('Could not open the Share menu ('+(e.message||e.name)+'). Saving the file instead.',true);
     }
   }
   const a=document.createElement('a');
   a.href=url;a.download=name;document.body.append(a);a.click();a.remove();
-  toast('Saved '+name+'. Open FlashLabel Pro and print this file.');
+  toast('Saved '+name+'. Open the printer app and print this file.');
   return true;
 }
 
