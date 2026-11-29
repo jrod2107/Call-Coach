@@ -30,7 +30,7 @@ This file is public (the repository is public). Never put secrets, customer deta
 ## How it is built
 
 - Static pages on GitHub Pages, one folder per tool: `home`, `intake`, `tobook`, `schedule`, `jobs`, `triage`,
-  `workorders`, `pricing`, `parts`, `stock`, `settings`. The call coach is the root `index.html`.
+  `workorders`, `pricing`, `zones`, `parts`, `stock`, `settings`. The call coach is the root `index.html`.
 - Shared files at the root: `config.js` (settings), `shell.js` (the menu), `app.css` (the look), `auth.js` (sign-in,
   the staff profile and the two-step check, used by every signed-in page), `gate.js` (the sign-in screen for pages
   whose content is kept in the database, not on the web host).

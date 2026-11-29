@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="manifest" href="../manifest.webmanifest">
+<meta name="theme-color" content="#161b22">
+<link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
+<link rel="icon" type="image/svg+xml" href="../icons/icon.svg">
+<link rel="icon" type="image/png" sizes="192x192" href="../icons/icon-192.png">
+<title>City Appliance — Service zones</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{
+  --bg:#f3f4f6; --surface:#ffffff; --sunk:#eceef1; --ink:#171a1e; --muted:#5d6670; --line:#d8dce1;
+  --accent:#1e40af; --accent-ink:#ffffff; --accent-text:#1e40af; --accent-soft:#e4ebfb;
+  --warn:#8a4b00; --warn-bg:#fcecd2; --good:#17623a; --good-bg:#dcf1e3; --bad:#9c241c; --bad-bg:#fae1de; --info:#1e40af; --info-bg:#e4ebfb;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; --r:6px;
+}
+@media (prefers-color-scheme: dark){ :root{
+  --bg:#111315; --surface:#1a1d21; --sunk:#22262b; --ink:#e8eaed; --muted:#9aa3ad; --line:#2f353c;
+  --accent:#2f5fd0; --accent-ink:#ffffff; --accent-text:#8fb0ff; --accent-soft:#1a2748;
+  --warn:#f0b962; --warn-bg:#3a2c12; --good:#80d4a2; --good-bg:#14311f; --bad:#f39c94; --bad-bg:#3c1a17; --info:#8fb0ff; --info-bg:#1a2748;
+  color-scheme:dark } }
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+h1,h2,h3{margin:0;font-weight:700}
+h1{font-size:18px} h2{font-size:16px} h3{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-bottom:8px}
+.muted{color:var(--muted)} .grow{flex:1}
+.top{padding:10px 16px;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
+button{font:inherit;font-weight:600;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:var(--r);padding:10px 14px;min-height:44px;cursor:pointer}
+button:hover{border-color:var(--accent-text)}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+button.small{padding:6px 10px;min-height:36px;font-size:13px}
+button:disabled{opacity:.6;cursor:default}
+:focus-visible{outline:2px solid var(--accent-text);outline-offset:2px}
+input{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:9px 10px;width:100%;min-width:0;min-height:44px}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--r)}
+.pad{padding:14px}
+.notice{background:var(--warn-bg);color:var(--warn);border-radius:var(--r);padding:9px 11px}
+.notice.bad{background:var(--bad-bg);color:var(--bad)} .notice.good{background:var(--good-bg);color:var(--good)} .notice.info{background:var(--info-bg);color:var(--info)}
+.card{max-width:380px;margin:9vh auto;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:22px;display:flex;flex-direction:column;gap:12px}
+.fld{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+.fld>span{font-size:12px;color:var(--muted);font-weight:600}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:end}
+/* Map beside the list on wide screens; map, then the list, on phones. */
+.wrap{padding:0 16px 80px;display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-areas:'map check' 'map list';grid-template-rows:auto 1fr;gap:14px;align-items:start}
+#map{grid-area:map} #check{grid-area:check} #list{grid-area:list}
+#map{height:calc(100vh - 140px);min-height:420px;border-radius:var(--r);border:1px solid var(--line);z-index:0}
+.zlist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.zlist li{border-top:1px solid var(--line)} .zlist li:first-child{border-top:0}
+.zlist button{width:100%;text-align:left;border:0;border-radius:0;background:none;display:grid;grid-template-columns:14px 1fr auto;gap:2px 10px;align-items:center;padding:9px 4px;min-height:44px}
+.zlist button[aria-pressed="true"]{background:var(--accent-soft)}
+.zlist .sw{width:14px;height:14px;border-radius:3px;border:1px solid rgba(0,0,0,.35)}
+.zlist .fee{font-variant-numeric:tabular-nums}
+.zlist .days{grid-column:2/-1;font-size:13px;color:var(--muted);font-weight:500}
+.result b{font-size:17px}
+.leaflet-popup-content{font:14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:10px 12px}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:var(--r);max-width:min(92vw,560px);z-index:1000;font-weight:600}
+#toast.bad{background:var(--bad);color:#fff}
+/* Phones: the address check first, then the map, then the list. */
+@media (max-width:860px){ .wrap{grid-template-columns:1fr;grid-template-areas:'check' 'map' 'list';padding:0 10px 80px} #map{height:58vh;min-height:320px} input{font-size:16px} }
+</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="../app.css">
+</head>
+<body>
+<script src="../shell.js" data-base="../" data-page="zones" data-bar="1"></script>
+<div id="app"></div>
+<div id="toast" role="status" hidden></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="../config.js"></script>
+<script src="../auth.js"></script>
+<script>
+/* Service zones: the owner's service area map, drawn from the Hub's own copy (service_zones).
+   The zones were imported from the owner's Google map; the fees and days live only in the database.
+   kind 'zone' rows are the priced areas. Two outlines are not priced zones:
+     'service_area'  the outer edge of where we go; a spot outside it gets the "outside our area" warning.
+     'warranty_area' where manufacturer warranty jobs (like Speed Queen) are taken. Home warranty jobs are
+                     taken anywhere in the service area. Where zones overlap the lowest fee wins (same as Job pricing).
+   Address checks use the zone-lookup server function (staff only, nothing saved). The map tiles come from
+   OpenStreetMap: only the map view is sent to them, never an address. */
+const CFG=window.COACH_CONFIG||{};
+const SB=Auth.client();
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money=n=>'$'+(Number(n)||0).toLocaleString('en-US',{minimumFractionDigits:0,maximumFractionDigits:2});
+/* Colours only help tell neighbouring areas apart; every zone is also named in the list and on click. */
+const COLORS=['#2563eb','#16a34a','#d97706','#9333ea','#dc2626','#0891b2','#ca8a04','#db2777','#4f46e5','#65a30d','#ea580c','#0d9488','#7c3aed','#b45309','#be123c','#0369a1'];
+
+const S={session:null,me:null,zones:[],area:null,warranty:null,err:'',addr:'',busy:false,result:null,sel:''};
+const allowed=()=>!!S.me&&['csr','admin','tech'].includes(S.me.role);
+let map=null,layers={},pin=null,built=false;
+
+let toastTimer;
+function toast(msg,bad){const t=$('toast');t.textContent=msg;t.className=bad?'bad':'';t.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>{t.hidden=true},bad?7000:4200)}
+
+/* ---------- zone rules ---------- */
+function inPoly(x,y,poly){let c=false;for(let i=0,j=poly.length-1;i<poly.length;j=i++){const xi=poly[i][0],yi=poly[i][1],xj=poly[j][0],yj=poly[j][1];
+  if((yi>y)!==(yj>y)&&x<(xj-xi)*(y-yi)/(yj-yi)+xi)c=!c}return c}
+const okPoly=b=>Array.isArray(b)&&b.length>2;
+function zoneAt(lng,lat){return S.zones.filter(z=>okPoly(z.boundary)&&inPoly(lng,lat,z.boundary)).sort((a,b)=>Number(a.fee)-Number(b.fee))[0]||null}
+function check(lng,lat,label){
+  const z=zoneAt(lng,lat);
+  const inArea=S.area&&okPoly(S.area.boundary)?inPoly(lng,lat,S.area.boundary):null;
+  const inWarranty=S.warranty&&okPoly(S.warranty.boundary)?inPoly(lng,lat,S.warranty.boundary):null;
+  S.result={lng,lat,label,zone:z,inArea,inWarranty};S.sel=z?z.id:'';
+  if(map){if(pin)pin.remove();pin=L.marker([lat,lng],{title:label||'Checked spot'}).addTo(map);map.setView([lat,lng],Math.max(map.getZoom(),11))}
+  paintSide();highlight();
+}
+
+/* ---------- data ---------- */
+async function load(){
+  const {data,error}=await SB.from('service_zones').select('id,name,fee,days,boundary,sort,kind,active').order('sort');
+  if(error){S.err=error.message;paintSide();return}
+  const rows=data||[];
+  S.zones=rows.filter(r=>(r.kind||'zone')==='zone'&&r.active);
+  S.area=rows.find(r=>r.kind==='service_area')||null;
+  S.warranty=rows.find(r=>r.kind==='warranty_area')||null;
+  S.zones.forEach((z,i)=>{z.color=COLORS[i%COLORS.length]});
+  S.err='';drawZones();paintSide();
+}
+
+/* ---------- the map ---------- */
+function buildMap(){
+  if(built||!window.L)return;built=true;
+  map=L.map('map',{zoomControl:true}).setView([29.88,-97.94],10);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:18,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}).addTo(map);
+  map.on('click',e=>check(e.latlng.lng,e.latlng.lat,'Spot picked on the map'));
+}
+function popup(z){return `<b>${esc(z.name)}</b><br>Diagnostic fee ${money(z.fee)}${z.days?'<br>'+esc(z.days):''}`}
+function drawZones(){
+  if(!map)return;
+  Object.values(layers).forEach(l=>l.remove());layers={};
+  const all=[];
+  if(S.area&&okPoly(S.area.boundary)){const ll=S.area.boundary.map(p=>[p[1],p[0]]);
+    layers.area=L.polygon(ll,{color:'#111827',weight:2,dashArray:'6 6',fill:false,interactive:false}).addTo(map);all.push(...ll)}
+  if(S.warranty&&okPoly(S.warranty.boundary))
+    layers.warranty=L.polygon(S.warranty.boundary.map(p=>[p[1],p[0]]),{color:'#047857',weight:3,dashArray:'2 6',fill:false,interactive:false}).addTo(map);
+  /* Bigger, pricier zones first so the smaller ones sit on top and stay clickable. */
+  [...S.zones].sort((a,b)=>Number(b.fee)-Number(a.fee)).forEach(z=>{if(!okPoly(z.boundary))return;
+    const ll=z.boundary.map(p=>[p[1],p[0]]);all.push(...ll);
+    const l=L.polygon(ll,{color:z.color,weight:2,fillColor:z.color,fillOpacity:.22});
+    l.on('click',e=>{L.DomEvent.stopPropagation(e);check(e.latlng.lng,e.latlng.lat,'Spot picked on the map')});
+    l.bindTooltip(esc(z.name),{sticky:true});
+    layers[z.id]=l.addTo(map)});
+  if(all.length)map.fitBounds(all,{padding:[16,16]});
+  highlight();
+}
+function highlight(){S.zones.forEach(z=>{const l=layers[z.id];if(l)l.setStyle({weight:z.id===S.sel?4:2,fillOpacity:z.id===S.sel?.4:.22})})}
+function showZone(id){const z=S.zones.find(x=>x.id===id);if(!z)return;S.sel=id;
+  const l=layers[id];if(l&&map){map.fitBounds(l.getBounds(),{padding:[24,24]});L.popup().setLatLng(l.getBounds().getCenter()).setContent(popup(z)).openOn(map)}
+  paintSide();highlight()}
+
+/* ---------- address check ---------- */
+async function findAddr(){
+  const a=(S.addr||'').trim();if(a.length<6){toast('Type the street address and the city or zip.',true);return}
+  S.busy=true;paintSide();
+  try{const {data:{session}}=await SB.auth.getSession();
+    const r=await fetch(CFG.supabaseUrl+'/functions/v1/zone-lookup',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+session.access_token,apikey:CFG.supabaseAnonKey},body:JSON.stringify({address:a})});
+    const d=await r.json();S.busy=false;
+    if(!r.ok||d.error){S.result=null;paintSide();toast(d.error||'The address lookup failed. Try again, or click the spot on the map.',true);return}
+    if(!d.found){S.result=null;paintSide();toast('Could not find that address. Check the spelling, or click the spot on the map.',true);return}
+    check(d.lng,d.lat,d.matched)}
+  catch(e){S.busy=false;paintSide();toast('The address lookup failed. Try again, or click the spot on the map.',true)}}
+function hereAddr(){
+  if(!navigator.geolocation){toast('This device cannot share its location.',true);return}
+  navigator.geolocation.getCurrentPosition(p=>check(p.coords.longitude,p.coords.latitude,"This device's location"),
+    ()=>toast('Could not get the location.',true),{enableHighAccuracy:true,timeout:10000})}
+
+/* ---------- views ---------- */
+function vWarranty(r){
+  if(r.inArea===false||r.inWarranty==null)return '';
+  return r.inWarranty
+    ?'<div class="notice good" style="margin-top:8px"><b>Warranty jobs: yes.</b> Manufacturer warranty (like Speed Queen) and home warranty are both OK here.</div>'
+    :'<div class="notice" style="margin-top:8px"><b>Manufacturer warranty: no.</b> Do not book manufacturer warranty jobs (like Speed Queen) here. Home warranty jobs are OK.</div>';
+}
+function vResult(){
+  const r=S.result;if(!r)return '';
+  const where=r.label?`<div class="muted">${esc(r.label)}</div>`:'';
+  if(r.inArea===false)return `<div class="notice bad result">${where}<b>Outside our service area.</b><br>Check with a manager before booking.</div>`;
+  if(r.zone)return `<div class="notice good result">${where}<b>${esc(r.zone.name)}</b><br>Diagnostic fee ${money(r.zone.fee)}${r.zone.days?'<br>Usual days: '+esc(r.zone.days):''}</div>`+vWarranty(r);
+  return `<div class="notice result">${where}<b>No zone drawn here.</b><br>It's inside our service area but not in a priced zone. Ask a manager which fee applies.</div>`+vWarranty(r);
+}
+function vCheck(){
+  return `${S.err?`<div class="notice bad" style="margin-bottom:10px">Could not load the zones: ${esc(S.err)}</div>`:''}
+    <h3>Check an address</h3>
+      <div class="row"><label class="fld"><span>Service address</span><input id="addr" value="${esc(S.addr)}" autocomplete="off"></label>
+        <button class="primary" data-a="find" ${S.busy?'disabled':''}>${S.busy?'Looking…':'Check'}</button></div>
+      <p class="muted" style="margin:6px 0 0;font-size:13px">Street, then city or zip. Or click a spot on the map. The address is not saved.</p>
+      <div class="row" style="margin-top:8px"><button class="small" data-a="here">Use my location</button></div>
+      <div style="margin-top:10px">${vResult()}</div>`}
+function vList(){
+  return `<h3>Zones and diagnostic fees</h3>
+      <ul class="zlist">${S.zones.map(z=>`<li><button data-a="zone" data-id="${z.id}" aria-pressed="${z.id===S.sel}"><span class="sw" style="background:${z.color}"></span><span>${esc(z.name)}</span><span class="fee">${money(z.fee)}</span>${z.days?`<span class="days">${esc(z.days)}</span>`:''}</button></li>`).join('')||'<li class="muted">No zones yet.</li>'}</ul>
+      <p class="muted" style="margin:8px 0 0;font-size:13px">${S.area?'The dashed black line is the edge of our service area. ':''}${S.warranty?'Manufacturer warranty jobs are taken only inside the dotted green line. ':''}Where zones overlap, the lower fee applies.</p>`;
+}
+function paintSide(){if(!$('check'))return;
+  const a=document.activeElement,keep=a&&a.id==='addr',pos=keep?a.selectionStart:null;
+  $('check').innerHTML=vCheck();$('list').innerHTML=vList();
+  if(keep){const n=$('addr');n.focus();try{n.setSelectionRange(pos,pos)}catch(x){}}}
+function vLogin(){return Auth.loginForm('City Appliance Service zones')}
+function vWaiting(){return `<div class="card"><h2>No access to Service zones</h2>
+  <p>You are signed in as ${esc(S.me.email||'')}. Service zones is for the office and technicians. Ask Jake if you need it.</p>
+  <button data-a="signout">Sign out</button></div>`}
+function render(){
+  if(window.AppShell)AppShell.set(S.session?S.me:null);
+  if(!SB){$('app').innerHTML='<div class="card"><h2>Service zones</h2><p>This page is missing its configuration (config.js).</p></div>';return}
+  if(!S.session){built=false;map=null;$('app').innerHTML=vLogin();return}
+  if(!S.me||!allowed()){built=false;map=null;$('app').innerHTML=S.me?vWaiting():'';return}
+  if(!built){$('app').innerHTML=`<div class="top"><h1 class="grow">Service zones</h1></div>
+    <div class="wrap"><div id="check" class="panel pad"></div><div id="map" role="region" aria-label="Map of service zones"></div><div id="list" class="panel pad"></div></div>`;
+    buildMap();if(!window.L)$('map').innerHTML='<div class="notice bad" style="margin:12px">The map could not load. The zone list still works.</div>'}
+  paintSide();
+}
+
+/* ---------- events ---------- */
+const A={
+  signout:async()=>{await Auth.signOut()},
+  find:()=>findAddr(),
+  here:()=>hereAddr(),
+  zone:d=>showZone(d.id),
+};
+document.addEventListener('click',e=>{const el=e.target.closest('[data-a]');if(!el||!A[el.dataset.a])return;e.preventDefault();A[el.dataset.a](el.dataset,el)});
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='addr'){e.preventDefault();findAddr()}});
+document.addEventListener('input',e=>{if(e.target.id==='addr')S.addr=e.target.value});
+document.addEventListener('submit',async e=>{const f=e.target;if(f.id!=='login')return;e.preventDefault();
+  const msg=$('lgMsg');msg.textContent='Signing in…';
+  const {data,error}=await Auth.signIn($('lgEmail').value,$('lgPass').value);
+  if(error){msg.textContent=error.message;return}
+  S.session=data.session;S.me=await Auth.profile(S.session);render();if(allowed())load()});
+
+(async function boot(){
+  if(!SB){render();return}
+  S.session=await Auth.session(s=>{S.session=s});
+  if(S.session)S.me=await Auth.profile(S.session);
+  render();if(S.session&&allowed())load();
+})();
+</script>
+</body>
+</html>
