@@ -34,6 +34,10 @@ textarea{resize:vertical;min-height:64px}
 .pill.bad{background:var(--bad-bg);color:var(--bad)} .pill.good{background:var(--good-bg);color:var(--good)}
 .notice{background:var(--warn-bg);color:var(--warn);border-radius:var(--r);padding:10px 12px;margin:10px 0}
 .notice.bad{background:var(--bad-bg);color:var(--bad)} .notice.good{background:var(--good-bg);color:var(--good)}
+.partsbox{background:var(--sunk);border-radius:var(--r);padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.prow{display:grid;grid-template-columns:1fr 1.4fr 70px;gap:8px}
+@media (max-width:520px){.prow{grid-template-columns:1fr 70px}.prow .fld:nth-child(2){grid-column:1/-1;order:3}}
+.hcpnotes{background:var(--sunk);border-radius:var(--r);padding:10px 12px;display:flex;flex-direction:column;gap:8px;max-height:260px;overflow-y:auto}
 .sendbar{position:sticky;bottom:0;background:var(--bg);padding:12px 0;margin-top:16px;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;border-top:1px solid var(--line)}
 .sendbar .grow{min-width:180px}
 .card{max-width:380px;margin:9vh auto;background:var(--surface);border:1px solid var(--line);padding:22px;display:flex;flex-direction:column;gap:12px}
@@ -93,7 +97,7 @@ function dayStart(d){const [y,m,dd]=d.split('-').map(Number);
   return new Date(Date.UTC(y,m-1,dd,6)).toISOString()}
 const nextDay=d=>{const t=new Date(d+'T12:00:00Z');t.setUTCDate(t.getUTCDate()+1);return t.toISOString().slice(0,10)};
 
-const OUTCOMES=[['fixed','Fixed'],['needs_part','Needs a part'],['return_visit','Needs a return visit'],['quote_given','Quote given, customer deciding'],['no_one_home','No one home'],['declined','Customer declined'],['other','Other']];
+const OUTCOMES=[['fixed','Done, nothing needed'],['needs_part','Needs a part'],['return_visit','Needs a return visit'],['quote_given','Quote given, customer deciding'],['no_one_home','No one home'],['declined','Customer declined'],['other','Other']];
 const OUT=Object.fromEntries(OUTCOMES);
 const PAIDS=[['yes','Collected'],['no','Not collected'],['not_due','Nothing due today']];
 const PAID=Object.fromEntries(PAIDS);
@@ -101,7 +105,9 @@ const WORK={'needs scheduling':'Needs scheduling',scheduled:'Scheduled','in prog
 const workWord=s=>WORK[s]||s||'Unknown';
 const needsOffice=e=>!!String(e.close_out||'').trim()||e.paid==='no'||['needs_part','return_visit','quote_given','no_one_home'].includes(e.outcome);
 
-const S={session:null,me:null,aal:null,tab:'mine',date:todayCT(),jobs:[],rep:null,ent:{},
+const PART_OPEN=['need_to_order','ordered','backordered','shipped','received'];
+const PART_WORD={need_to_order:'Need to order',ordered:'Ordered',backordered:'Backordered',shipped:'Shipped',received:'Received'};
+const S={session:null,me:null,aal:null,tab:'mine',date:todayCT(),jobs:[],rep:null,ent:{},parts:[],notes:{},showOffice:{},warnParts:false,
   sum:{jobs:[],reps:[],ents:[]},loading:false,err:'',busy:false,result:null};
 const allowed=()=>!!S.me&&['csr','admin','tech'].includes(S.me.role);
 const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
@@ -130,6 +136,8 @@ async function dayJobs(onlyMine){
 async function loadMine(){
   if(!canReport()){S.jobs=[];S.rep=null;S.ent={};return}
   S.jobs=await dayJobs(true);
+  const nums=S.jobs.map(j=>j.job_number).filter(Boolean);
+  if(nums.length){const p=await SB.from('parts').select('id,tag,job_number,part_number,description,qty,status').in('job_number',nums);if(p.error)throw p.error;S.parts=p.data||[]}else S.parts=[];
   const r=await SB.from('eod_reports').select('*').eq('user_id',S.me.id).eq('work_date',S.date).maybeSingle();
   if(r.error)throw r.error;S.rep=r.data||null;S.ent={};
   if(S.rep){const e=await SB.from('eod_job_entries').select('*').eq('report_id',S.rep.id);if(e.error)throw e.error;
@@ -169,17 +177,48 @@ async function saveDayNote(v){
     const {error}=await SB.from('eod_reports').update({day_note:v}).eq('id',rep.id);if(error)throw error}
   catch(e){toast('Not saved: '+(e.message||e),true)}
 }
-async function send(){
+const partsOf=j=>S.parts.filter(p=>String(p.job_number)===String(j.job_number)&&PART_OPEN.includes(p.status));
+/* Jobs marked "Needs a part" that have nothing open on the Parts desk yet. */
+const partsMissing=()=>S.jobs.filter(j=>S.ent[j.id]&&S.ent[j.id].outcome==='needs_part'&&!partsOf(j).length);
+/* The job's notes already in Housecall Pro (from the copy the Hub keeps). The database checks access and logs the look. */
+async function showNotes(jobId){
+  if(S.notes[jobId]){S.notes[jobId].open=!S.notes[jobId].open;keepRender();return}
+  S.notes[jobId]={open:true,loading:true,list:[]};keepRender();
+  try{
+    if(DEMO){S.notes[jobId]={open:true,list:jobId==='j1'?['Replaced defrost heater, tested 20 min. Unit cooling.']:[]}}
+    else{const {data,error}=await SB.rpc('job_details',{p_job:jobId});if(error)throw error;
+      S.notes[jobId]={open:true,list:((data&&data.notes)||[]).map(String).filter(Boolean)}}
+  }catch(e){S.notes[jobId]={open:true,list:[],err:e.message||String(e)}}
+  keepRender();
+}
+/* Put a part on the Parts desk as "Need to order", straight from the report. */
+async function addPart(jobId){
+  const j=S.jobs.find(x=>x.id===jobId);if(!j)return;
+  const box=document.querySelector(`[data-job="${jobId}"]`);
+  const pn=box.querySelector('[data-p="pn"]').value.trim().toUpperCase(),desc=box.querySelector('[data-p="desc"]').value.trim(),qty=Math.max(1,parseInt(box.querySelector('[data-p="qty"]').value,10)||1);
+  if(!pn&&!desc){toast('Type the part number, or describe the part if you do not have the number.',true);return}
+  const row={job_number:String(j.job_number||''),hcp_job_id:j.hcp_job_id||null,customer_name:j.customer_name||'',appliance:j.job_type||'',
+    part_number:pn,description:desc,qty,notes:'Added from the end-of-day report'};
+  if(!row.job_number){toast('This job has no job number, so add the part on the Parts desk.',true);return}
+  try{
+    if(DEMO)S.parts.push({id:'p'+Date.now(),tag:'P0'+(1100+S.parts.length),...row,status:'need_to_order'});
+    else{const {data,error}=await SB.from('parts').insert(row).select('id,tag,job_number,part_number,description,qty,status').single();if(error)throw error;S.parts.push(data)}
+    toast('Added to the Parts desk under Need to order.');keepRender();
+  }catch(e){toast('Not added: '+(e.message||e),true)}
+}
+function keepRender(){const y=window.scrollY;render();window.scrollTo(0,y)}
+async function send(force){
   const missing=S.jobs.filter(j=>!(S.ent[j.id]&&S.ent[j.id].outcome));
   if(missing.length){toast(`Pick what happened on every job first. ${missing.length} still to do.`,true);
     const el=document.querySelector(`[data-job="${missing[0].id}"]`);if(el)el.scrollIntoView({behavior:'smooth',block:'center'});return}
-  S.busy=true;render();
+  if(!force&&partsMissing().length){S.warnParts=true;render();const w=document.getElementById('partWarn');if(w)w.scrollIntoView({block:'center'});return}
+  S.warnParts=false;S.busy=true;render();
   try{
     if(DEMO){await new Promise(r=>setTimeout(r,500));S.rep.status='sent';S.rep.sent_at=new Date().toISOString();
       for(const k in S.ent)S.ent[k].hcp_note_status='sent';S.result={ok:true,watch:'posted'}}
     else{
       /* Save any typing still in the boxes before sending. */
-      for(const el of document.querySelectorAll('[data-f]')){const j=el.closest('[data-job]');if(j)await saveEntry(j.dataset.job,{[el.dataset.f]:el.value})}
+      for(const el of document.querySelectorAll('textarea[data-f]')){const j=el.closest('[data-job]');if(j)await saveEntry(j.dataset.job,{[el.dataset.f]:el.value})}
       const {data,error}=await SB.functions.invoke('eod-send',{body:{report_id:S.rep.id}});
       if(error){let m=error.message;try{m=(await error.context.json()).error||m}catch(_){}throw new Error(m)}
       S.result=data;await loadMine();
@@ -199,7 +238,8 @@ function vDate(){
   return `<label class="fld" style="max-width:200px"><span>Day</span><input type="date" id="day" value="${esc(S.date)}" max="${esc(todayCT())}"></label>`;
 }
 function vEntry(j){
-  const e=S.ent[j.id]||{},ro=locked();
+  const e=S.ent[j.id]||{},ro=locked(),nt=S.notes[j.id];
+  const offOpen=S.showOffice[j.id]||!!String(e.close_out||'').trim();
   const opt=(f,list,cur)=>list.map(([v,l])=>`<button type="button" data-a="pick" data-f="${f}" data-v="${v}" aria-pressed="${cur===v}" ${ro?'disabled':''}>${esc(l)}</button>`).join('');
   const hcp=e.hcp_note_status==='sent'?pill('Note added in Housecall Pro','good'):e.hcp_note_status==='failed'?pill('Note not in Housecall Pro: '+(e.hcp_note_error||'failed'),'bad'):'';
   return `<section class="job" data-job="${esc(j.id)}">
@@ -207,12 +247,29 @@ function vEntry(j){
       ${e.outcome?pill(OUT[e.outcome],'good'):pill('Not filled in','warn')} ${hcp}</div>
     <div class="muted">${esc([fmtTime(j.scheduled_start),j.job_type,j.description].filter(Boolean).join(' · '))}</div>
     <div class="fld"><span class="lbl">What happened</span><div class="choices">${opt('outcome',OUTCOMES,e.outcome)}</div></div>
+    ${e.outcome==='needs_part'?vParts(j,ro):''}
     <div class="fld"><span class="lbl">Payment</span><div class="choices">${opt('paid',PAIDS,e.paid||'not_due')}</div></div>
-    <label class="fld"><span>Note for the job (goes into Housecall Pro)</span>
+    <div class="fld"><span class="lbl">Job notes</span>
+      <div><button type="button" data-a="notes" aria-expanded="${!!(nt&&nt.open)}">${nt&&nt.open?'Hide':'See'} the notes already in Housecall Pro</button></div>
+      ${nt&&nt.open?`<div class="hcpnotes">${nt.loading?'<span class="muted">Loading…</span>':nt.err?`<span class="muted">${esc(nt.err)}</span>`:nt.list.length?nt.list.map(n=>`<div class="txt">${esc(n)}</div>`).join(''):'<span class="muted">No notes on this job yet.</span>'}</div>`:''}</div>
+    <label class="fld"><span>Add a note for Housecall Pro (skip it if the notes there already say it)</span>
       <textarea data-f="note" maxlength="4000" ${ro?'disabled':''}>${esc(e.note||'')}</textarea></label>
-    <label class="fld"><span>What the office needs to do (leave empty if nothing)</span>
-      <textarea data-f="close_out" maxlength="1000" ${ro?'disabled':''}>${esc(e.close_out||'')}</textarea></label>
+    ${offOpen?`<label class="fld"><span>What the office needs to do</span>
+      <textarea data-f="close_out" maxlength="1000" ${ro?'disabled':''}>${esc(e.close_out||'')}</textarea></label>`
+      :`<div><button type="button" data-a="office" ${ro?'disabled':''}>Let the office know something</button></div>`}
   </section>`;
+}
+function vParts(j,ro){
+  const list=partsOf(j);
+  return `<div class="partsbox">
+    ${list.length?`<div><span class="lbl">Already on the Parts desk</span>${list.map(p=>`<div>${pill(PART_WORD[p.status]||p.status,'info')} ${esc(p.tag||'')} ${esc(p.part_number||'')} ${esc(p.description||'')}${p.qty>1?' × '+p.qty:''}</div>`).join('')}</div>`
+      :`<div>${pill('Not on the Parts desk yet','warn')}</div>`}
+    ${ro?'':`<div class="lbl">${list.length?'Add another part':'Add the part so the office can order it'}</div>
+    <div class="prow"><label class="fld"><span>Part number</span><input data-p="pn" autocomplete="off"></label>
+      <label class="fld"><span>What it is</span><input data-p="desc" autocomplete="off"></label>
+      <label class="fld qty"><span>Qty</span><input data-p="qty" type="number" min="1" value="1" inputmode="numeric"></label></div>
+    <div><button type="button" data-a="addpart">Add to the Parts desk</button></div>`}
+  </div>`;
 }
 function vMine(){
   if(!canReport())return `<div class="notice">Your account is not linked to a Housecall Pro technician yet, so there are no jobs to report on. Ask Jake to link it in Settings.</div>`;
@@ -226,6 +283,10 @@ function vMine(){
     ${S.jobs.length?S.jobs.map(vEntry).join(''):`<div class="notice">No jobs are assigned to you in Housecall Pro for ${esc(dayLabel(S.date))}.</div>`}
     <label class="fld" style="margin-top:16px"><span>Anything else about the day (truck, stock, hours)</span>
       <textarea id="dayNote" ${ro?'disabled':''}>${esc((S.rep&&S.rep.day_note)||'')}</textarea></label>
+    ${S.warnParts&&!ro?`<div class="notice" id="partWarn">${partsMissing().length} job${partsMissing().length>1?'s need':' needs'} a part that is not on the Parts desk yet:
+      ${partsMissing().map(j=>`<a href="#" data-a="goto" data-id="${esc(j.id)}">#${esc(j.job_number||'')} ${esc(j.customer_name||'')}</a>`).join(', ')}.
+      Add the part on that job, or send anyway and the office will see it in Customer Watch.
+      <div style="margin-top:8px"><button data-a="sendanyway">Send anyway</button></div></div>`:''}
     <div class="sendbar">
       <div class="grow muted">${ro?'This report is sent and locked.':`${done} of ${S.jobs.length} jobs filled in.${isToday?' Send by '+DUE+'.':''} Saved as you go.`}</div>
       ${ro?((Object.values(S.ent).some(e=>e.hcp_note_status==='failed')||S.rep.watch_error)?'<button class="primary" data-a="send">Try again</button>':'')
@@ -289,6 +350,11 @@ document.addEventListener('click',async e=>{const el=e.target.closest('[data-a]'
   if(a==='pick'){const job=el.closest('[data-job]').dataset.job;await saveEntry(job,{[el.dataset.f]:el.dataset.v});
     const keep=window.scrollY;render();window.scrollTo(0,keep)}
   if(a==='send')send();
+  if(a==='sendanyway')send(true);
+  if(a==='notes')showNotes(el.closest('[data-job]').dataset.job);
+  if(a==='addpart')addPart(el.closest('[data-job]').dataset.job);
+  if(a==='office'){S.showOffice[el.closest('[data-job]').dataset.job]=true;keepRender()}
+  if(a==='goto'){e.preventDefault();const t=document.querySelector(`[data-job="${el.dataset.id}"]`);if(t)t.scrollIntoView({behavior:'smooth',block:'center'})}
   if(a==='signout')await Auth.signOut();
 });
 document.addEventListener('change',e=>{
@@ -321,7 +387,7 @@ function demo(){
       ents:[{report_id:'r1',job_id:'j1',outcome:'fixed',paid:'yes',note:'Replaced defrost heater. Tested 20 minutes.',close_out:''},
         {report_id:'r1',job_id:'j2',outcome:'needs_part',paid:'no',note:'Heating element open. Customer wants to pay when we return.',close_out:'Order element WP3387747 and book return.',hcp_note_status:'sent'},
         {report_id:'r1',job_id:'j3',outcome:'quote_given',paid:'yes',note:'Quoted pump replacement.',close_out:'Call back Thursday for answer.'}]};
-  }else{S.jobs=all.filter(j=>j.tech_names[0]==='Tech One');S.rep=null;S.ent={j1:{job_id:'j1',id:'e1',outcome:'fixed',paid:'yes',note:'Replaced defrost heater.',close_out:''}};S.rep={id:'demo-r',status:'draft',work_date:S.date,day_note:''}}
+  }else{S.parts=[{id:'p1',tag:'P01101',job_number:'7702',part_number:'WP3387747',description:'Heating element',qty:1,status:'need_to_order'}];S.jobs=all.filter(j=>j.tech_names[0]==='Tech One');S.rep=null;S.ent={j1:{job_id:'j1',id:'e1',outcome:'fixed',paid:'yes',note:'Replaced defrost heater.',close_out:''}};S.rep={id:'demo-r',status:'draft',work_date:S.date,day_note:''}}
   render();
 }
 
