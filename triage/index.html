@@ -107,7 +107,7 @@ const fmtTime=iso=>new Date(iso).toLocaleString('en-US',{timeZone:TZ,month:'shor
 const cut=(s,n)=>{s=String(s||'').replace(/\s+/g,' ').trim();return s.length>n?s.slice(0,n-1)+'…':s};
 const pill=(l,t)=>`<span class="pill ${t||''}">${esc(l)}</span>`;
 const hoursTo=j=>(new Date(j.scheduled_start)-Date.now())/36e5;
-const S={session:null,me:null,aal:null,tab:location.hash==='#run'?'run':'jobs',runDays:3,jobs:[],tri:{},sug:[],parts:[],set:null,loading:false,loaded:false,err:'',dlg:null,det:null,busy:''};
+const S={session:null,me:null,aal:null,tab:location.hash==='#run'?'run':'jobs',runDays:3,jobs:[],pm:[],tri:{},sug:[],parts:[],set:null,loading:false,loaded:false,err:'',dlg:null,det:null,busy:''};
 const allowed=()=>!!S.me&&['csr','admin','tech'].includes(S.me.role);
 const mgr=()=>!!S.me&&(S.me.role==='admin'||(S.me.role==='csr'&&!!S.me.manager));
 const signer=()=>mgr()||(!!S.me&&S.me.role==='tech');
@@ -149,6 +149,15 @@ const askModel=()=>upcoming().filter(j=>needsModel(j)&&hoursTo(j)>ASK_HOURS).sor
 const lateModel=()=>upcoming().filter(j=>needsModel(j)&&hoursTo(j)<=ASK_HOURS).sort(bySoonest);
 const untriaged=()=>upcoming().filter(j=>!handled(j)).sort((a,b)=>new Date(a.scheduled_start)-new Date(b.scheduled_start));
 const within=(j,days)=>hoursTo(j)<=days*24;
+/* Property manager jobs the intake tagged (2026-12-01). "Awaiting prepayment": not a regular PM and the diagnostic fee
+   is not paid, so the office collects it before the tech goes out. "Bill to needed": the tenant is the customer, so the
+   office sets the property manager as Bill to in Housecall Pro. Take the tag off in Housecall Pro when it's done;
+   the job drops off this list after the next refresh (about 10 minutes). */
+const isOffice=()=>!!S.me&&['csr','admin'].includes(S.me.role);
+const hasTag=(j,t)=>(j.tags||[]).includes(t);
+const bySched=(a,b)=>(a.scheduled_start?new Date(a.scheduled_start):Infinity)-(b.scheduled_start?new Date(b.scheduled_start):Infinity);
+const toCollect=()=>S.pm.filter(j=>hasTag(j,'Awaiting prepayment')&&['needs scheduling','scheduled'].includes(j.work_status)).sort(bySched);
+const toBillTo=()=>S.pm.filter(j=>hasTag(j,'Bill to needed')).sort(bySched);
 
 /* ---------- loading ---------- */
 async function whoami(){
@@ -162,6 +171,10 @@ async function load(){
   const jr=await SB.from('jobs').select('id,hcp_job_id,job_number,description,work_status,scheduled_start,tech_names,tags,job_type,customer_name,city')
     .is('deleted_at',null).is('canceled_at',null).eq('work_status','scheduled').gte('scheduled_start',from).lt('scheduled_start',to).order('scheduled_start').limit(600);
   S.jobs=jr.data||[];
+  const pr=await SB.from('jobs').select('id,hcp_job_id,job_number,description,work_status,scheduled_start,tech_names,tags,job_type,customer_name,city')
+    .is('deleted_at',null).is('canceled_at',null).in('work_status',['needs scheduling','scheduled','in progress','complete unrated'])
+    .overlaps('tags',['Awaiting prepayment','Bill to needed']).order('scheduled_start',{nullsFirst:true}).limit(300);
+  S.pm=pr.data||[];
   const ids=S.jobs.map(j=>j.id);
   const [tr,sg,pt,st]=await Promise.all([
     ids.length?SB.from('job_triage').select('*').in('job_id',ids):Promise.resolve({data:[]}),
@@ -169,7 +182,7 @@ async function load(){
     SB.from('parts').select('id,tag,job_number,customer_name,appliance,part_number,description,qty,status,requested_by_name,created_at').in('status',PART_OPEN).limit(1000),
     SB.from('triage_settings').select('instructions,daily_limit').eq('id',1).maybeSingle()]);
   S.loading=false;S.loaded=true;
-  const bad=[jr,tr,sg,pt].find(r=>r.error);S.err=bad?bad.error.message:'';
+  const bad=[jr,pr,tr,sg,pt].find(r=>r.error);S.err=bad?bad.error.message:'';
   S.tri={};(tr.data||[]).forEach(t=>{S.tri[t.job_id]=t});
   S.sug=sg.data||[];S.parts=pt.data||[];S.set=st.data||null;
   render();openFromHash();
@@ -295,11 +308,22 @@ function vJobRow(j){
     <div>${unitLine(t)?esc(unitLine(t)):pill('No model number yet','warn')} ${sg?pill(sg+(sg===1?' part':' parts')+' waiting for sign-off','warn'):''} ${dk?pill(dk+(dk===1?' part':' parts')+' on the Parts desk','info'):''}</div>
     ${t.summary?`<div class="sum">${esc(t.summary)}</div>`:''}</div>
    <div class="acts"><button class="${isTriaged(j)?'':'primary'}" data-a="open" data-id="${esc(j.id)}">${isTriaged(j)?'Open':'Triage this job'}</button></div></div>`}
+function vPmRow(j,kind){
+  const h=j.scheduled_start?hoursTo(j):null;
+  const when=j.scheduled_start?pill('Visit '+fmtWhen(j.scheduled_start),h!=null&&h<=48?'bad':'warn'):pill('Not scheduled yet','');
+  return `<div class="item"><div class="main">
+    <div class="name">${jobLine(j)} ${kind==='pay'?pill('Not paid yet','bad'):pill('Bill to not set','warn')}</div>
+    <div>${when}${(j.tech_names||[]).length?' · '+esc(j.tech_names.join(', ')):''}</div>
+    <div class="muted">${esc(cut([j.job_type,j.description].filter(Boolean).join(': '),170))}</div></div>
+   <div class="acts">${isOffice()&&j.hcp_job_id?`<a class="btn${kind==='pay'?' primary':''}" href="https://pro.housecallpro.com/app/jobs/${encodeURIComponent(j.hcp_job_id)}" target="_blank" rel="noopener">Open in Housecall Pro</a>`:''}</div></div>`}
 const sec=(title,help,rows,empty,count)=>`<section class="sec"><header><h2>${title}</h2><span class="muted">${count==null?rows.length:count}</span><p class="muted">${help}</p></header>
   <div class="panel">${rows.length?rows.join(''):`<div class="empty">${S.loaded?empty:'Loading…'}</div>`}</div></section>`;
 function vJobs(){
   const U=untriaged(),late=U.filter(j=>urgency(j)[2]===0),due=U.filter(j=>urgency(j)[2]===1),later=U.filter(j=>urgency(j)[2]===2),done=upcoming().filter(handled);
-  return (late.length?`<div class="notice">${late.length} ${late.length===1?'job is':'jobs are'} inside 24 hours and not triaged. Go through ${late.length===1?'it':'them'} now so the parts can be on the truck.</div>`:'')
+  const pay=toCollect(),bill=isOffice()?toBillTo():[];
+  return (pay.length?sec('Collect before we go out','Property manager jobs where the diagnostic fee is not paid yet. '+(isOffice()?'Call the property manager, get it paid, then take the "Awaiting prepayment" tag off the job in Housecall Pro. It drops off this list within about 10 minutes.':'The office is collecting payment. Check with the office before you go out to these.'),pay.map(j=>vPmRow(j,'pay')),''):'')
+   +(bill.length?sec('Set Bill to in Housecall Pro','The tenant is the customer on these jobs. Set the property manager as Bill to on the customer in Housecall Pro, then take the "Bill to needed" tag off the job.',bill.map(j=>vPmRow(j,'bill')),''):'')
+   +(late.length?`<div class="notice">${late.length} ${late.length===1?'job is':'jobs are'} inside 24 hours and not triaged. Go through ${late.length===1?'it':'them'} now so the parts can be on the truck.</div>`:'')
    +sec('Ask for the model number','No model number on file, and the visit is more than 24 hours away. Call or text the customer and ask for a photo of the tag, soonest visit first. Open the job and type the model in when it arrives.',askModel().map(vJobRow),'Every coming job has a model number.')
    +sec('Overdue: visit inside 24 hours','These should already be done.',late.map(vJobRow),'Nothing overdue.')
    +sec('Due now: visit inside 48 hours','Triage these today, while there is still time to get parts.',due.map(vJobRow),'Nothing due.')
@@ -431,6 +455,9 @@ function demo(){
     J(5,120,'Sample Customer E','Lockhart','Oven','Bake element not heating','Tech One'),
     J(6,30,'Sample Customer F','Kyle','Ice maker','Not making ice','Tech Two'),
     J(7,26,'Sample Customer G','Buda','Range','Burner will not light','Tech One')];
+  S.pm=[Object.assign(J(8,30,'Sample Tenant H','Kyle','Washer','Not spinning','Tech One'),{tags:['Property management','Bill to needed','Awaiting prepayment']}),
+    Object.assign(J(9,0,'Sample Tenant I','Buda','Dryer','No heat',''),{scheduled_start:null,work_status:'needs scheduling',tech_names:[],tags:['Awaiting prepayment']}),
+    Object.assign(J(10,-20,'Sample Tenant J','San Marcos','Refrigerator','Leaking','Tech Two'),{work_status:'complete unrated',tags:['Bill to needed']})];
   S.tri={j1:{job_id:'j1',status:'needs',brand:'Whirlpool',appliance:'Refrigerator',model:'WRF555SDFZ',summary:'(Stand-in) Frost on the back wall points to a defrost failure. Bring a defrost heater and bimetal.',detail:'1. Defrost heater open\n2. Bimetal\n3. Control board',ai_at:at(-3)},
     j2:{job_id:'j2',status:'triaged',parts_call:'needed',brand:'Maytag',appliance:'Dryer',model:'MEDC465HW',triaged_by_name:'Demo Manager',triaged_at:at(-5)},
     j6:{job_id:'j6',status:'triaged',parts_call:'needed',brand:'LG',appliance:'Ice maker',triaged_by_name:'Demo Tech',triaged_at:at(-2)},
