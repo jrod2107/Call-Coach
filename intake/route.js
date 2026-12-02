@@ -69,7 +69,7 @@
         const fromNew = next ? driveMinutes(caller, next, cfg) : 0;
         const skipped = next ? driveMinutes(prev, next, cfg) : 0;
         const added = toNew + fromNew - skipped;
-        if (!best || added < best.added) best = { added, prev, next, toNew, fromNew, skipped };
+        if (!best || added < best.added) best = { added, prev, next, toNew, fromNew, skipped, at: i };
       }
       if (!best) continue;
       out.push({
@@ -82,6 +82,9 @@
         blockPointsAfter: blockPts + opts.newPoints, blockCap: opts.blockCaps[block],
         unplaced,
         emptyDay: jobs.length === 0,
+        // The day's stops in order with the new stop slotted in, for opening the route in a map app.
+        path: jobs.slice(0, best.at).map((j) => ({ lat: j.lat, lng: j.lng }))
+          .concat([{ lat: caller.lat, lng: caller.lng, isNew: true }], jobs.slice(best.at).map((j) => ({ lat: j.lat, lng: j.lng }))),
       });
     }
     // Nothing booked yet: AM and PM cost the same, so offer the day once.
