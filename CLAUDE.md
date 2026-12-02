@@ -41,7 +41,8 @@ This file is public (the repository is public). Never put secrets, customer deta
 - Roles live in `profiles`: `admin`, `csr` (office), `tech`, `stock`, `pending`. Manager is `csr` with
   `manager = true`. Senior technician is `tech` with `senior = true`. Helper functions: `has_role`,
   `is_admin`, `is_manager`, `can_see_job`.
-- Two-step sign-in is required by the database for job data.
+- Two-step sign-in (the 6-digit code) is required by the database for job data, intakes, call transcripts and
+  work orders, and by the Housecall Pro lookup functions.
 - Backups: `backups.take()` copies every table nightly into `backups.snapshots` (30 days kept, plus monthly
   for a year). `select * from backups.restore_test()` rehearses a restore without touching live data.
 - Off-site copy: the office Mac fetches the latest snapshot at 3 am (catch-up at noon), encrypts it, and saves
@@ -55,7 +56,6 @@ This file is public (the repository is public). Never put secrets, customer deta
 - Each page still decides for itself which roles may open it (its `allowed()` check). The database is what
   enforces access; keep these page checks in step with `shell.js` when a role changes.
 - There is no test copy of the site or database. Changes go straight to live.
-- Two-step sign-in does not yet cover intakes, call transcripts, work orders or the Housecall Pro lookup.
 - No idle sign-out. No spending limits on the AI-backed server functions.
 - The invoice reader accepts any office account; it should be managers only.
 - Free Supabase plan (no provider backups, can pause) and GitHub Pages hosting: both must change before
