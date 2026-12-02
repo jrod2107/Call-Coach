@@ -11,7 +11,8 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 //    incoming webhook in the CUSTOMER_WATCH_WEBHOOK_URL secret. The post names the job number and customer only:
 //    no phone numbers, emails or addresses.
 //
-// Secrets: HCP_API_KEY (already set for the hcp function), CUSTOMER_WATCH_WEBHOOK_URL (the owner adds it).
+// Secrets: HCP_API_KEY (already set for the hcp function). The Customer Watch webhook link is the
+// CUSTOMER_WATCH_WEBHOOK_URL secret if set, otherwise the "customer_watch_webhook" row in collector_config.
 // The service key is used only to write the results (sent status, note results), never to decide access.
 
 const HCP_BASE = "https://api.housecallpro.com";
@@ -73,6 +74,16 @@ async function hcpNote(hcpJobId: string, content: string): Promise<string | null
   });
   if (r.status >= 300) return `Housecall Pro said ${r.status}.`;
   return null;
+}
+
+// The Customer Watch link is kept in collector_config, which no signed-in user can read (service key only).
+async function watchHook(): Promise<string> {
+  const r = await fetch(`${URL_()}/rest/v1/collector_config?key=eq.customer_watch_webhook&select=value`, {
+    headers: { Authorization: `Bearer ${SERVICE()}`, apikey: SERVICE() },
+  });
+  if (r.status !== 200) return "";
+  const rows = (await r.json()) as Row[];
+  return rows.length ? String(rows[0].value || "") : "";
 }
 
 const dayLabel = (d: string) =>
@@ -147,7 +158,7 @@ Deno.serve(async (req: Request) => {
     let watch = rep.watch_posted_at ? "already posted" : "";
     if (!rep.watch_posted_at) {
       const open = entries.filter(needsOffice);
-      const hook = Deno.env.get("CUSTOMER_WATCH_WEBHOOK_URL") || "";
+      const hook = Deno.env.get("CUSTOMER_WATCH_WEBHOOK_URL") || await watchHook();
       if (!open.length) {
         watch = "nothing to close out";
         await patch("eod_reports", reportId, { watch_posted_at: new Date().toISOString(), watch_error: null });
