@@ -65,9 +65,9 @@ const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;'
 const today=()=>new Date().toLocaleDateString('en-CA');
 const daysUntil=iso=>Math.round((new Date(iso+'T12:00:00')-new Date(today()+'T12:00:00'))/864e5);
 /* Manager is an Office (csr) account with profiles.manager set, so it is offered here as its own choice. */
-const ROLES=['admin','manager','csr','senior','tech','stock','pending'];
-const ROLE_NAME={admin:'Admin',manager:'Manager',csr:'Office (takes calls)',senior:'Senior technician',tech:'Technician',stock:'Stock helper',pending:'Waiting for access'};
-const roleKey=u=>u&&u.role==='csr'&&u.manager?'manager':u&&u.role==='tech'&&u.senior?'senior':(u&&u.role);
+const ROLES=['admin','manager','partslead','csr','senior','tech','stock','pending'];
+const ROLE_NAME={admin:'Admin',manager:'Manager',partslead:'Parts lead (office)',csr:'Office (takes calls)',senior:'Senior technician',tech:'Technician',stock:'Stock helper',pending:'Waiting for access'};
+const roleKey=u=>u&&u.role==='csr'&&u.manager?'manager':u&&u.role==='csr'&&u.parts_lead?'partslead':u&&u.role==='tech'&&u.senior?'senior':(u&&u.role);
 const S={session:null,me:null,parts:[],wos:[],intakes:[],team:[],tri:null,loading:false,err:''};
 const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
 const mgr=()=>!!S.me&&(S.me.role==='admin'||(S.me.role==='csr'&&!!S.me.manager));

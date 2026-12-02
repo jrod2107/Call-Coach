@@ -33,8 +33,8 @@
   ];
   const SETTINGS={k:'settings',label:'Settings',href:'settings/',roles:['admin','csr','tech','stock'],icon:'<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>'};
   const MORE='<path d="M4 7h16M4 12h16M4 17h16"/>';
-  const ROLE={admin:'Admin',manager:'Manager',csr:'Office',senior:'Senior technician',tech:'Technician',stock:'Stock helper'};
-  const roleKey=u=>u.role==='csr'&&u.manager?'manager':u.role==='tech'&&u.senior?'senior':u.role;
+  const ROLE={admin:'Admin',manager:'Manager',partslead:'Parts lead',csr:'Office',senior:'Senior technician',tech:'Technician',stock:'Stock helper'};
+  const roleKey=u=>u.role==='csr'&&u.manager?'manager':u.role==='csr'&&u.parts_lead?'partslead':u.role==='tech'&&u.senior?'senior':u.role;
   const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
   const css=':root{--as-w:216px;--as-side:#161b22;--as-ink:#e8eaed;--as-muted:#9aa3ad;--as-active:#262d38;--as-line:#2c333d;--as-accent:#1f62d6}'
@@ -141,7 +141,7 @@
 
   window.AppShell={
     set(u){
-      user=u&&['admin','csr','tech','stock'].includes(u.role)?{display_name:u.display_name||'',email:u.email||'',role:u.role,manager:!!u.manager,senior:!!u.senior}:null;
+      user=u&&['admin','csr','tech','stock'].includes(u.role)?{display_name:u.display_name||'',email:u.email||'',role:u.role,manager:!!u.manager,senior:!!u.senior,parts_lead:!!u.parts_lead}:null;
       try{user?localStorage.setItem(KEY,JSON.stringify(user)):localStorage.removeItem(KEY)}catch(e){}
       draw();
     },
