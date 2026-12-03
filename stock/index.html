@@ -127,6 +127,8 @@ const TABS=[['stock','In stock'],['undecided','Not decided'],['ebay','eBay'],['r
 const S={session:null,me:null,items:[],hist:[],cat:{},plan:[],locs:[],tab:'stock',q:'',loc:'',loading:false,err:'',dlg:null,scan:null,events:[],cam:null};
 const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
 const mgr=()=>!!S.me&&(S.me.role==='admin'||(S.me.role==='csr'&&!!S.me.manager));
+/* Parts lead: an office account with profiles.parts_lead. It can receive invoices; locations stay with managers. */
+const lead=()=>!!S.me&&(S.me.role==='admin'||(S.me.role==='csr'&&(!!S.me.manager||!!S.me.parts_lead)));
 const editor=()=>!!S.me&&['csr','admin','stock'].includes(S.me.role);   /* may change what a part is, its cost and its eBay details */
 const allowed=()=>!!S.me&&['csr','admin','tech','stock'].includes(S.me.role);
 const item=id=>S.items.find(i=>i.id===id)||S.hist.find(i=>i.id===id);
@@ -268,7 +270,7 @@ function vMain(){
    <select id="locf" aria-label="Location"><option value="">All locations</option>${locOpts(S.loc)}</select>
    <span class="grow"></span>
    <button class="primary" data-a="scan">Scan parts in</button>
-   ${mgr()?'<button data-a="invoice">Receive invoice</button><button data-a="locs">Locations</button>':''}
+   ${lead()?'<button data-a="invoice">Receive invoice</button>':''}${mgr()?'<button data-a="locs">Locations</button>':''}
    <button data-a="refresh">${S.loading?'Loading…':'Refresh'}</button></header>
   <div class="wrap">
    ${S.err?`<div class="notice bad" style="margin-bottom:10px">Could not load stock: ${esc(S.err)}</div>`:''}
@@ -367,7 +369,7 @@ function dLocs(){
       <td><input type="checkbox" style="width:auto" data-locactive="${l.id}" ${l.active?'checked':''} aria-label="${esc(l.name)} in use"></td></tr>`).join('')}</tbody></table></div>
    <div class="row"><input id="ln-name" placeholder="e.g. Truck – Jules" style="flex:1;min-width:160px" aria-label="New location name">
     <select id="ln-kind" style="width:auto" aria-label="Kind"><option value="truck">Truck</option><option value="shop">Shop</option></select><button data-a="locadd">Add location</button></div></div>`}
-/* ---------- receive an invoice (office only) ----------
+/* ---------- receive an invoice (parts leads, managers and admins) ----------
    A photo or PDF of a parts-house invoice is read by the invoice-read function, which only returns the lines.
    Each line is matched to an open job part on the Parts desk by part number. A match is received for that job;
    anything else must be sent to Stock or skipped by the person reviewing. Nothing is saved until they confirm. */

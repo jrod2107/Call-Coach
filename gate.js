@@ -63,7 +63,7 @@
   /* The shared menu (shell.js) shows the pages this person's role can use. */
   async function menu(){if(!window.AppShell)return;
     try{const {data:{session}}=await sb.auth.getSession();if(!session){AppShell.set(null);return}
-      const {data}=await sb.from('profiles').select('display_name,email,role,manager,senior').eq('id',session.user.id).maybeSingle();
+      const {data}=await sb.from('profiles').select('display_name,email,role,manager,senior,parts_lead').eq('id',session.user.id).maybeSingle();
       if(data)AppShell.set(data)}catch(e){}}
   window.AppShellSignOut=async()=>{try{await sb.auth.signOut({scope:'local'})}catch(e){} location.reload()};
   /* Two-step code: has this sign-in entered it in the last two weeks? */

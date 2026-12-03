@@ -39,8 +39,10 @@ This file is public (the repository is public). Never put secrets, customer deta
 - Housecall Pro is still the source of truth for jobs and customers. The Jobs page is a read-only copy,
   refreshed every 10 minutes (hourly for the last 60 days). Nothing writes back to Housecall Pro yet.
 - Roles live in `profiles`: `admin`, `csr` (office), `tech`, `stock`, `pending`. Manager is `csr` with
-  `manager = true`. Senior technician is `tech` with `senior = true`. Helper functions: `has_role`,
-  `is_admin`, `is_manager`, `can_see_job`.
+  `manager = true`. Parts lead is `csr` with `parts_lead = true`: it can cancel a part, receive supplier invoices
+  and see the intake "Other" lists, nothing else a manager can. Senior technician is `tech` with `senior = true`.
+  Helper functions: `has_role`, `is_admin`, `is_manager`, `is_parts_lead` (also true for managers and admins),
+  `can_see_job`.
 - Two-step sign-in (the 6-digit code) is required by the database for job data, intakes, call transcripts and
   work orders, and by the Housecall Pro lookup functions.
 - Backups: `backups.take()` copies every table nightly into `backups.snapshots` (30 days kept, plus monthly
@@ -57,7 +59,6 @@ This file is public (the repository is public). Never put secrets, customer deta
   enforces access; keep these page checks in step with `shell.js` when a role changes.
 - There is no test copy of the site or database. Changes go straight to live.
 - No idle sign-out. No spending limits on the AI-backed server functions.
-- The invoice reader accepts any office account; it should be managers only.
 - Free Supabase plan (no provider backups, can pause) and GitHub Pages hosting: both must change before
   payments or a customer portal.
 

@@ -73,7 +73,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
    My account       every signed-in team member: their own name, usual location and password. Nothing here can
                     change a role or touch anyone else (set_my_profile only writes the caller's own row).
    Company settings admins: team and access, property manager approval processes, email collection.
-                    Managers also see the intake lists.
+                    Managers and parts leads also see the intake lists.
    The page only shows what the database will let that person do; row-level security and the functions decide. */
 const CFG=window.COACH_CONFIG||{};
 const HERE=location.origin+location.pathname;
@@ -86,14 +86,15 @@ let RECOVERY_SEEN=false;
 if(SB)SB.auth.onAuthStateChange(ev=>{if(ev==='PASSWORD_RECOVERY'){RECOVERY_SEEN=true;if(typeof S!=='undefined'){S.recovery=true;if(S.me)render()}}});
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtWhen=iso=>iso?new Date(iso).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'';
-/* Manager is an Office (csr) account with profiles.manager set; Senior technician is a tech with profiles.senior. */
-const ROLES=['admin','manager','csr','senior','tech','stock','pending'];
-const ROLE_NAME={admin:'Admin',manager:'Manager',csr:'Office (takes calls)',senior:'Senior technician',tech:'Technician',stock:'Stock helper',pending:'Waiting for access'};
-const roleKey=u=>u&&u.role==='csr'&&u.manager?'manager':u&&u.role==='tech'&&u.senior?'senior':(u&&u.role);
+/* Manager is an Office (csr) account with profiles.manager set; Parts lead is an Office account with profiles.parts_lead; Senior technician is a tech with profiles.senior. */
+const ROLES=['admin','manager','partslead','csr','senior','tech','stock','pending'];
+const ROLE_NAME={admin:'Admin',manager:'Manager',partslead:'Parts lead (office)',csr:'Office (takes calls)',senior:'Senior technician',tech:'Technician',stock:'Stock helper',pending:'Waiting for access'};
+const roleKey=u=>u&&u.role==='csr'&&u.manager?'manager':u&&u.role==='csr'&&u.parts_lead?'partslead':u&&u.role==='tech'&&u.senior?'senior':(u&&u.role);
 const S={session:null,me:null,locs:[],team:[],procs:[],procEdit:null,others:[],brands:[],col:null,mail:[],loading:false,err:'',pw:{busy:false,msg:'',ok:false},acct:{busy:false},recovery:false};
 const admin=()=>!!S.me&&S.me.role==='admin';
 const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
 const mgr=()=>!!S.me&&(S.me.role==='admin'||(S.me.role==='csr'&&!!S.me.manager));
+const lead=()=>!!S.me&&(S.me.role==='admin'||(S.me.role==='csr'&&(!!S.me.manager||!!S.me.parts_lead)));
 const allowed=()=>!!S.me&&['csr','admin','tech','stock'].includes(S.me.role);
 
 let toastTimer;
@@ -108,10 +109,10 @@ async function load(){
   const none=Promise.resolve({data:[]});
   const [locs,team,procs,others,brands,col,mail]=await Promise.all([
     SB.from('stock_locations').select('id,name,kind,active').order('name'),
-    admin()?SB.from('profiles').select('id,display_name,email,role,manager,senior').order('email'):none,
+    admin()?SB.from('profiles').select('id,display_name,email,role,manager,senior,parts_lead').order('email'):none,
     office()?SB.from('work_order_source_processes').select('id,name,process,updated_at,updated_by_name').order('name'):none,
-    mgr()?SB.from('intake_other_issues').select('appliance,brand,issue,taken_by,created_at').gte('created_at',since).order('created_at',{ascending:false}).limit(500):none,
-    mgr()?SB.from('intake_other_brands').select('brand,appliance,created_at').gte('created_at',since).limit(1000):none,
+    lead()?SB.from('intake_other_issues').select('appliance,brand,issue,taken_by,created_at').gte('created_at',since).order('created_at',{ascending:false}).limit(500):none,
+    lead()?SB.from('intake_other_brands').select('brand,appliance,created_at').gte('created_at',since).limit(1000):none,
     admin()?SB.rpc('collector_status'):Promise.resolve({data:null}),
     admin()?SB.from('work_order_mail').select('outcome,mailbox,created_at').gte('created_at',week).limit(1000):none]);
   S.loading=false;
@@ -209,7 +210,7 @@ function vCollector(){
   </div>`;
 }
 function vIntakeLists(){
-  if(!mgr())return'';
+  if(!lead())return'';
   const by={};S.others.forEach(o=>{(by[o.appliance]=by[o.appliance]||[]).push(o)});
   const rows=Object.entries(by).sort((a,b)=>b[1].length-a[1].length);
   const bb={};S.brands.forEach(o=>{const k=String(o.brand).trim().toLowerCase();(bb[k]=bb[k]||{name:String(o.brand).trim(),n:0,apps:{}});bb[k].n++;if(o.appliance)bb[k].apps[o.appliance]=1});
@@ -293,7 +294,7 @@ const A={
 document.addEventListener('click',e=>{const el=e.target.closest('[data-a]');if(!el||!A[el.dataset.a]||el.disabled)return;A[el.dataset.a](el.dataset,el)});
 document.addEventListener('change',async e=>{const el=e.target;if(!el.dataset.user||!admin())return;
   const k=el.dataset.k,val=el.value.trim(),u=S.team.find(x=>x.id===el.dataset.user);
-  const patch=k==='role'?(val==='manager'?{role:'csr',manager:true,senior:false}:val==='senior'?{role:'tech',manager:false,senior:true}:{role:val,manager:false,senior:false}):{[k]:val};
+  const patch=k==='role'?(val==='manager'?{role:'csr',manager:true,parts_lead:false,senior:false}:val==='partslead'?{role:'csr',manager:false,parts_lead:true,senior:false}:val==='senior'?{role:'tech',manager:false,parts_lead:false,senior:true}:{role:val,manager:false,parts_lead:false,senior:false}):{[k]:val};
   const {error}=await SB.from('profiles').update(patch).eq('id',el.dataset.user);
   if(error){toast(error.message,true);if(u)el.value=(k==='role'?roleKey(u):u[k])||'';return}
   if(u)Object.assign(u,patch);if(u&&u.id===S.me.id&&k==='display_name'){S.me.display_name=val;render()}
