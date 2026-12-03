@@ -44,6 +44,7 @@ css.textContent=[
 '.sc-sl{display:flex;align-items:center;gap:6px}',
 '.sc-add{font-size:11px;font-weight:800;background:#dcfce7;color:#166534;border-radius:999px;padding:1px 7px}',
 '.sc-why{margin-left:auto;font-size:11.5px}',
+'.sc-gmap{display:inline-block;margin-top:4px;font-size:12px;font-weight:700;color:#1e40af}',
 '.sc-fill{font-size:10.5px;font-weight:800;background:#fef3c7;color:#92400e;border-radius:999px;padding:1px 7px}',
 '.sc-whyb{font-size:11.5px;color:#374151;background:#fff;border:1px solid #e5e7eb;border-radius:6px;padding:6px 7px;margin-top:4px;line-height:1.45}',
 '.sc-pts{display:inline-block;font-size:9.5px;font-weight:800;border-radius:999px;padding:0 6px;margin-left:4px;background:#ede9fe;color:#5b21b6;vertical-align:1px}',
@@ -78,9 +79,11 @@ function area(){ let c=""; try{ c=S.g[CU_city.id]||""; if(!c||c==="Other") c=S.c
 
 /* ---------- the caller's position and size, for drive-time ranking ---------- */
 const RT=window.SchedRoute;
-// Exact when a returning customer is picked in HCP (their address has coordinates);
-// otherwise the center of the city the CSR picked (approximate).
+// Exact when the fee zone was found from the address, or a returning customer is picked in HCP
+// (their address has coordinates); otherwise the center of the city the CSR picked (approximate).
 function callerPoint(){
+  // Exact: the spot the fee zone was found for, while the address on the form is still that one.
+  try{ const z=window.zoneSpot&&window.zoneSpot(); if(z&&isFinite(z.lat)&&isFinite(z.lng)) return {lat:z.lat,lng:z.lng,exact:true,label:z.label}; }catch(e){}
   try{
     const h=S.hcp||{}, list=(h.cust&&h.cust.addresses)||[];
     const ad=list.find(x=>x.id===h.addrId)||(list.length===1?list[0]:null);
@@ -139,12 +142,23 @@ function loadLabel(load){
   const text=fullNames.length?fullNames.join(' + ')+' full':nearNames.length?nearNames.join(' + ')+' near cap':'Room for all';
   return {cls:worst,text,tip:'Points per tech are listed below the date.'};
 }
+/* Open a suggested day in Google Maps: shop, the day's stops in booked order with this caller slotted in, back to
+   the shop. Only map positions go in the link (no names). Google takes up to 9 stops in between. */
+function gmapsRoute(path){
+  const pts=(path||[]).filter(p=>isFinite(p.lat)&&isFinite(p.lng)).map(p=>(+p.lat).toFixed(5)+","+(+p.lng).toFixed(5));
+  if(!pts.length) return "";
+  const home=CFG.shopAddress||(CFG.shop?CFG.shop.lat+","+CFG.shop.lng:"");
+  const q=new URLSearchParams({api:"1",origin:home,destination:home,travelmode:"driving"});
+  if(pts.length>9) return "";
+  q.set("waypoints",pts.join("|"));
+  return "https://www.google.com/maps/dir/?"+q.toString();
+}
 /* Best spots for the caller: days in the next rankDays, ranked by added drive time. */
 function bestSpots(){
   const pt=callerPoint();
   if(!pt||!RT) return '';
   let h='<div class="sc-best"><div class="sc-bt">Best spots for this caller</div>';
-  const where=pt.exact?'their address in HCP':'the center of '+esc(pt.label)+' (pick the customer in HCP for their exact address)';
+  const where=pt.exact?'the exact address'+(pt.label?' ('+esc(pt.label)+')':''):'the center of '+esc(pt.label)+' (pick the customer in HCP for their exact address)';
   if(!rankData) return h+'<div class="hm">'+(rankErr?'Couldn\'t rank days: '+esc(rankErr):'Ranking the next '+(CFG.rankDays||14)+' days…')+'</div></div>';
   const newPts=newJobPoints(), work=CFG.workDays||[1,2,3,4,5];
   const byDay={};
@@ -176,6 +190,8 @@ function bestSpots(){
        (s.fillBonus?'<span class="sc-fill" title="This day already has '+fmtPts(s.pointsBefore)+' points">Fills the day</span>':'')+
        '<button class="hlink sc-why" data-why="'+esc(id)+'">'+(open?'Hide':'Why?')+'</button></div>'+
        '<div class="hm">'+(s.emptyDay?'Nothing booked yet: '+s.added+' min out from the shop.':'After '+esc(s.after)+(s.before?', before '+esc(s.before):', last stop of the day'))+'</div>';
+    const gm=gmapsRoute(s.path);
+    if(gm) h+='<a class="sc-gmap" href="'+esc(gm)+'" target="_blank" rel="noopener">Open this day in Google Maps</a>'+(pt.exact?'':' <span class="hm">(caller pinned at the city center)</span>');
     if(open){
       const from=/^the shop/.test(s.after)?'Shop':s.after;
       const legs=s.before
@@ -189,7 +205,7 @@ function bestSpots(){
     }
     h+='</div>';
   });
-  return h+'<div class="sc-foot">Drive times are estimates from straight-line distance. Customers still get a 4-hour AM/PM block; the exact window is set the day before.</div></div>';
+  return h+'<div class="sc-foot">Drive times are estimates from straight-line distance. The Google Maps link shows real road times; the new caller is the stop added to that day. Customers still get a 4-hour AM/PM block; the exact window is set the day before.</div></div>';
 }
 function jobBadge(s){
   if(s.points<=1) return '';

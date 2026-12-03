@@ -32,6 +32,8 @@ window.SCHED_SETTINGS = {
   // Every day starts at the shop, 118 Lockwood St, San Marcos.
   // APPROXIMATE position (downtown San Marcos): replace with the shop's exact lat/lng.
   shop: { lat: 29.8833, lng: -97.9414 },
+  // Start and end of a day's route when it is opened in Google Maps.
+  shopAddress: "118 Lockwood St, San Marcos, TX",
   // Customer-facing blocks (local hours) and the most points each block takes per tech.
   blocks: { AM: [9, 13], PM: [13, 17] },
   blockCaps: { AM: 4, PM: 3 },

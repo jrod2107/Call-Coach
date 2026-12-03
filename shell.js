@@ -28,13 +28,14 @@
     {k:'triage',label:'Triage',href:'triage/',roles:['admin','csr','tech'],icon:'<path d="M9 4h6l1 3h3v13H5V7h3z"/><path d="M9 13l2 2 4-4"/>'},
     {k:'workorders',label:'Work orders',href:'workorders/',roles:['admin','csr'],icon:'<path d="M7 3h10v18H7z"/><path d="M10 8h4M10 12h4M10 16h2"/>'},
     {k:'pricing',label:'Job pricing',href:'pricing/',roles:['admin','csr','tech'],icon:'<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8M8 12h2M12 12h4M8 16h2M12 16h4"/>'},
+    {k:'zones',label:'Service zones',href:'zones/',roles:['admin','csr','tech'],icon:'<path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/>'},
     {k:'parts',label:'Parts desk',href:'parts/',roles:['admin','csr','tech'],group:'Parts',icon:'<path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>'},
     {k:'stock',label:'Stock',href:'stock/',roles:['admin','csr','tech','stock'],icon:'<path d="M4 4v16M20 4v16M4 10h16M4 16h16"/><rect x="7" y="6" width="4" height="4"/><rect x="13" y="12" width="4" height="4"/>'}
   ];
   const SETTINGS={k:'settings',label:'Settings',href:'settings/',roles:['admin','csr','tech','stock'],icon:'<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>'};
   const MORE='<path d="M4 7h16M4 12h16M4 17h16"/>';
-  const ROLE={admin:'Admin',manager:'Manager',csr:'Office',senior:'Senior technician',tech:'Technician',stock:'Stock helper'};
-  const roleKey=u=>u.role==='csr'&&u.manager?'manager':u.role==='tech'&&u.senior?'senior':u.role;
+  const ROLE={admin:'Admin',manager:'Manager',partslead:'Parts lead',csr:'Office',senior:'Senior technician',tech:'Technician',stock:'Stock helper'};
+  const roleKey=u=>u.role==='csr'&&u.manager?'manager':u.role==='csr'&&u.parts_lead?'partslead':u.role==='tech'&&u.senior?'senior':u.role;
   const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
   const css=':root{--as-w:216px;--as-side:#161b22;--as-ink:#e8eaed;--as-muted:#9aa3ad;--as-active:#262d38;--as-line:#2c333d;--as-accent:#1f62d6}'
@@ -141,7 +142,7 @@
 
   window.AppShell={
     set(u){
-      user=u&&['admin','csr','tech','stock'].includes(u.role)?{display_name:u.display_name||'',email:u.email||'',role:u.role,manager:!!u.manager,senior:!!u.senior}:null;
+      user=u&&['admin','csr','tech','stock'].includes(u.role)?{display_name:u.display_name||'',email:u.email||'',role:u.role,manager:!!u.manager,senior:!!u.senior,parts_lead:!!u.parts_lead}:null;
       try{user?localStorage.setItem(KEY,JSON.stringify(user)):localStorage.removeItem(KEY)}catch(e){}
       draw();
     },

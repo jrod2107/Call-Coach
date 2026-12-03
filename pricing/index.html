@@ -167,7 +167,7 @@ async function whoami(){
 }
 async function loadBase(){
   const [m,t,s,z]=await Promise.all([SB.from('pricing_models').select('*').order('sort'),SB.from('labor_tiers').select('*').order('sort'),SB.from('pricing_settings').select('*').maybeSingle(),
-    SB.from('service_zones').select('id,name,fee,days,boundary,sort').eq('active',true).order('sort')]);
+    SB.from('service_zones').select('id,name,fee,days,boundary,sort').eq('active',true).eq('kind','zone').order('sort')]);
   const bad=[m,t,s,z].find(r=>r.error);if(bad){S.err=bad.error.message;render();return}
   S.models=m.data||[];S.tiers=t.data||[];S.settings=s.data||{};S.zones=z.data||[];S.err='';
   if(!curZone())S.q.zone='';

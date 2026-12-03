@@ -65,9 +65,9 @@ const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;'
 const today=()=>new Date().toLocaleDateString('en-CA');
 const daysUntil=iso=>Math.round((new Date(iso+'T12:00:00')-new Date(today()+'T12:00:00'))/864e5);
 /* Manager is an Office (csr) account with profiles.manager set, so it is offered here as its own choice. */
-const ROLES=['admin','manager','csr','senior','tech','stock','pending'];
-const ROLE_NAME={admin:'Admin',manager:'Manager',csr:'Office (takes calls)',senior:'Senior technician',tech:'Technician',stock:'Stock helper',pending:'Waiting for access'};
-const roleKey=u=>u&&u.role==='csr'&&u.manager?'manager':u&&u.role==='tech'&&u.senior?'senior':(u&&u.role);
+const ROLES=['admin','manager','partslead','csr','senior','tech','stock','pending'];
+const ROLE_NAME={admin:'Admin',manager:'Manager',partslead:'Parts lead (office)',csr:'Office (takes calls)',senior:'Senior technician',tech:'Technician',stock:'Stock helper',pending:'Waiting for access'};
+const roleKey=u=>u&&u.role==='csr'&&u.manager?'manager':u&&u.role==='csr'&&u.parts_lead?'partslead':u&&u.role==='tech'&&u.senior?'senior':(u&&u.role);
 const S={session:null,me:null,parts:[],wos:[],intakes:[],team:[],tri:null,loading:false,err:''};
 const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
 const mgr=()=>!!S.me&&(S.me.role==='admin'||(S.me.role==='csr'&&!!S.me.manager));
@@ -107,6 +107,9 @@ async function loadTriage(){
     const from=new Date().toISOString(),to=new Date(Date.now()+14*864e5).toISOString();   /* only visits still ahead */
     const j=await SB.from('jobs').select('id,scheduled_start,job_number').is('deleted_at',null).is('canceled_at',null).eq('work_status','scheduled').gte('scheduled_start',from).lt('scheduled_start',to).limit(600);
     if(j.error)return;
+    /* property manager jobs booked before the diagnostic fee was paid (tag set by the intake) */
+    const pay=await SB.from('jobs').select('id',{count:'exact',head:true}).is('deleted_at',null).is('canceled_at',null)
+      .in('work_status',['needs scheduling','scheduled']).contains('tags',['Awaiting prepayment']);
     const [t,s,dp]=await Promise.all([SB.from('job_triage').select('job_id,status,model,parts_call').limit(2000),SB.from('job_triage_parts').select('job_id').eq('status','suggested').limit(2000),
       SB.from('parts').select('job_number').in('status',['need_to_order','ordered','backordered','shipped','received']).limit(2000)]);
     if(t.error)return;   /* triage is not switched on yet */
@@ -116,7 +119,7 @@ async function loadTriage(){
       /* a job with parts already on the Parts desk has been looked at, the same rule as the Triage page */
       desk=new Set(((dp&&dp.data)||[]).map(p=>String(p.job_number||'').trim()).filter(Boolean)),coming=new Set((j.data||[]).map(x=>x.id)),
       open=(j.data||[]).filter(x=>!done.has(x.id)&&!desk.has(String(x.job_number||'').trim()));
-    S.tri={late:open.filter(x=>hrs(x)<=24).length,due:open.filter(x=>hrs(x)>24&&hrs(x)<=48).length,later:open.filter(x=>hrs(x)>48).length,signoff:((s&&s.data)||[]).filter(x=>coming.has(x.job_id)).length,ask:(j.data||[]).filter(x=>hrs(x)>24&&noModel(x)).length};
+    S.tri={late:open.filter(x=>hrs(x)<=24).length,due:open.filter(x=>hrs(x)>24&&hrs(x)<=48).length,later:open.filter(x=>hrs(x)>48).length,signoff:((s&&s.data)||[]).filter(x=>coming.has(x.job_id)).length,ask:(j.data||[]).filter(x=>hrs(x)>24&&noModel(x)).length,pay:pay.count||0};
     render();
   }catch(e){}
 }
@@ -127,6 +130,7 @@ function vTriage(){
     ${stat(T.late,'Visit inside 24 hours, not triaged','bad','../triage/')}
     ${stat(T.due,'Visit inside 48 hours, not triaged','warn','../triage/')}
     ${stat(T.later,'Further out, needs triage','','../triage/')}
+    ${stat(T.pay,'Property manager not paid yet: collect before we go out','bad','../triage/')}
     ${stat(T.ask,'No model number: ask the customer','warn','../triage/')}
     ${stat(T.signoff,'Suggested parts waiting for sign-off','warn','../triage/#run')}
     <a class="stat" href="../triage/#run"><b>Parts run</b><span>Open the list before anyone drives to the parts house</span></a></div>`;

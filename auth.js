@@ -23,7 +23,7 @@
   const CFG=window.COACH_CONFIG||{};
   const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   /* Every column any page reads from its own profile row. */
-  const COLS='id,display_name,email,role,manager,senior,hcp_employee_id,default_location_id';
+  const COLS='id,display_name,email,role,manager,senior,parts_lead,hcp_employee_id,default_location_id';
   /* The 6-digit code is asked for once every two weeks on each device, not at every visit. */
   const CODE_DAYS=14;
   let sb;

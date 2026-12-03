@@ -132,7 +132,7 @@ const S={session:null,me:null,aal:null,next:null,mfa:null,jobs:[],stale:[],clean
 const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
 const allowed=()=>!!S.me&&['csr','admin','tech'].includes(S.me.role);
 const seesAll=()=>office()||(S.me&&S.me.role==='tech'&&S.me.senior);
-const roleLabel=()=>S.me.role==='csr'?(S.me.manager?'manager':'office'):S.me.role==='tech'&&S.me.senior?'senior tech':S.me.role;
+const roleLabel=()=>S.me.role==='csr'?(S.me.manager?'manager':S.me.parts_lead?'parts lead':'office'):S.me.role==='tech'&&S.me.senior?'senior tech':S.me.role;
 
 let toastTimer;
 function toast(msg,bad){const t=$('toast');t.textContent=msg;t.className=bad?'bad':'';t.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>{t.hidden=true},bad?7000:4200)}
