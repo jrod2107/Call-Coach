@@ -29,15 +29,16 @@ This file is public (the repository is public). Never put secrets, customer deta
 
 ## How it is built
 
-- Static pages on GitHub Pages, one folder per tool: `home`, `intake`, `tobook`, `schedule`, `jobs`, `triage`,
-  `workorders`, `pricing`, `zones`, `parts`, `stock`, `settings`. The call coach is the root `index.html`.
+- Static pages on GitHub Pages, one folder per tool: `home`, `intake`, `tobook`, `schedule`, `jobs`, `eod`,
+  `triage`, `workorders`, `pricing`, `zones`, `parts`, `stock`, `settings`. The call coach is the root `index.html`.
 - Shared files at the root: `config.js` (settings), `shell.js` (the menu), `app.css` (the look), `auth.js` (sign-in,
   the staff profile and the two-step check, used by every signed-in page), `gate.js` (the sign-in screen for pages
   whose content is kept in the database, not on the web host).
 - Supabase project "Call-Coach-CA": database, sign-in, server functions (`supabase/functions`), scheduled jobs.
   Every database change is also saved as a file in `supabase/migrations`.
 - Housecall Pro is still the source of truth for jobs and customers. The Jobs page is a read-only copy,
-  refreshed every 10 minutes (hourly for the last 60 days). Nothing writes back to Housecall Pro yet.
+  refreshed every 10 minutes (hourly for the last 60 days). The only write-back is the End of day report: it adds
+  each technician's job notes to the job in Housecall Pro (server function `eod-send`). Nothing else writes back yet.
 - Roles live in `profiles`: `admin`, `csr` (office), `tech`, `stock`, `pending`. Manager is `csr` with
   `manager = true`. Parts lead is `csr` with `parts_lead = true`: it can cancel a part, receive supplier invoices
   and see the intake "Other" lists, nothing else a manager can. Senior technician is `tech` with `senior = true`.

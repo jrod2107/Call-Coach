@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="manifest" href="../manifest.webmanifest">
+<meta name="theme-color" content="#161b22">
+<link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
+<link rel="icon" type="image/svg+xml" href="../icons/icon.svg">
+<link rel="icon" type="image/png" sizes="192x192" href="../icons/icon-192.png">
+<title>City Appliance — End of day</title>
+<style>
+h1,h2,h3{margin:0}
+h1{font-size:20px} h2{font-size:15px} h3{font-size:13px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.05em}
+.muted{color:var(--muted)} .grow{flex:1}
+.wrap{max-width:860px;padding-top:12px;padding-bottom:90px}
+.head{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:6px}
+.head p{margin:0;flex-basis:100%}
+button,.btn{padding:8px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;min-height:44px}
+button:disabled{opacity:.55;cursor:default}
+button.primary,.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+button[aria-pressed="true"]{background:var(--accent-soft);border-color:var(--accent-text);color:var(--accent-text);font-weight:600}
+input,select,textarea{padding:9px;width:100%;box-sizing:border-box}
+textarea{resize:vertical;min-height:64px}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.job{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:14px;margin-top:12px;display:flex;flex-direction:column;gap:12px}
+.job .name{font-weight:600;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center}
+.fld{display:flex;flex-direction:column;gap:4px}
+.fld>span,.lbl{font-size:13px;color:var(--muted);font-weight:500}
+.choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:6px}
+.choices button{justify-content:flex-start;text-align:left}
+.pill{background:var(--sunk);color:var(--muted)}
+.pill.warn{background:var(--warn-bg);color:var(--warn)} .pill.info{background:var(--info-bg);color:var(--info)}
+.pill.bad{background:var(--bad-bg);color:var(--bad)} .pill.good{background:var(--good-bg);color:var(--good)}
+.notice{background:var(--warn-bg);color:var(--warn);border-radius:var(--r);padding:10px 12px;margin:10px 0}
+.notice.bad{background:var(--bad-bg);color:var(--bad)} .notice.good{background:var(--good-bg);color:var(--good)}
+.partsbox{background:var(--sunk);border-radius:var(--r);padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.prow{display:grid;grid-template-columns:1fr 1.4fr 70px;gap:8px}
+@media (max-width:520px){.prow{grid-template-columns:1fr 70px}.prow .fld:nth-child(2){grid-column:1/-1;order:3}}
+.hcpnotes{background:var(--sunk);border-radius:var(--r);padding:10px 12px;display:flex;flex-direction:column;gap:8px;max-height:260px;overflow-y:auto}
+.sendbar{position:sticky;bottom:0;background:var(--bg);padding:12px 0;margin-top:16px;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;border-top:1px solid var(--line)}
+.sendbar .grow{min-width:180px}
+.card{max-width:380px;margin:9vh auto;background:var(--surface);border:1px solid var(--line);padding:22px;display:flex;flex-direction:column;gap:12px}
+.tech{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);margin-top:12px}
+.tech>header{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:12px 14px;border-bottom:1px solid var(--line)}
+.line{display:flex;flex-wrap:wrap;gap:4px 12px;padding:10px 14px;border-top:1px solid var(--line)}
+.line:first-of-type{border-top:0}
+.line .main{flex:1 1 300px;min-width:0;display:flex;flex-direction:column;gap:3px}
+.line .txt{white-space:pre-wrap;overflow-wrap:anywhere}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:10px 0}
+.stat{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:10px 12px}
+.stat b{display:block;font-size:22px;font-variant-numeric:tabular-nums}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:76px;background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:var(--r);max-width:min(92vw,560px);z-index:90}
+#toast.bad{background:var(--bad);color:#fff}
+@media (max-width:860px){.sendbar{bottom:calc(60px + env(safe-area-inset-bottom,0px))}#toast{bottom:170px}}
+@media print{.tabs,.sendbar,#toast{display:none!important}}
+</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="../app.css">
+</head>
+<body>
+<script src="../shell.js" data-base="../" data-page="eod"></script>
+<div id="app"></div>
+<div id="toast" role="status" hidden></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="../config.js"></script>
+<script src="../auth.js"></script>
+<script>
+/* End of day: each technician sums up the day's jobs before logging off.
+
+   "My report" lists the jobs assigned to you in Housecall Pro for today (Central time). For each one you pick what
+   happened, whether payment was collected, and add a short note and anything the office must do. It saves as you
+   go. Send report adds each note to the job in Housecall Pro, locks the report, and posts anything that needs
+   closing out to the Customer Watch team chat (the eod-send server function does that, not this page).
+
+   "Daily summary" (office, managers, admins) shows every technician's day: who has sent a report, what each job
+   came to, jobs still not marked finished in Housecall Pro, and balances owed.
+
+   Who may see and change what is decided by the database (see the end_of_day_reports migration), never by this page. */
+const CFG=window.COACH_CONFIG||{};
+const DEMO=['localhost','127.0.0.1'].includes(location.hostname)&&/[?&]demo=1/.test(location.search);   /* stand-in data, local preview only */
+const DEMO_ROLE=(location.search.match(/[?&]as=(\w+)/)||[])[1]||'tech';
+const SB=DEMO?null:Auth.client();
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const TZ='America/Chicago',DUE='6 pm';
+const pill=(l,t)=>`<span class="pill ${t||''}">${esc(l)}</span>`;
+const money=c=>'$'+(Number(c||0)/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+const fmtTime=iso=>iso?new Date(iso).toLocaleTimeString('en-US',{timeZone:TZ,hour:'numeric',minute:'2-digit'}):'';
+const todayCT=()=>new Date().toLocaleDateString('en-CA',{timeZone:TZ});
+const dayLabel=d=>new Date(d+'T12:00:00Z').toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',timeZone:'UTC'});
+/* The moment a Central-time day starts, as an ISO time. Central is 5 or 6 hours behind UTC. */
+function dayStart(d){const [y,m,dd]=d.split('-').map(Number);
+  for(const h of [5,6]){const t=Date.UTC(y,m-1,dd,h);if(new Date(t).toLocaleString('en-US',{timeZone:TZ,hour:'numeric',hour12:false})%24===0)return new Date(t).toISOString()}
+  return new Date(Date.UTC(y,m-1,dd,6)).toISOString()}
+const nextDay=d=>{const t=new Date(d+'T12:00:00Z');t.setUTCDate(t.getUTCDate()+1);return t.toISOString().slice(0,10)};
+
+const OUTCOMES=[['fixed','Done, nothing needed'],['needs_part','Needs a part'],['return_visit','Needs a return visit'],['quote_given','Quote given, customer deciding'],['no_one_home','No one home'],['declined','Customer declined'],['other','Other']];
+const OUT=Object.fromEntries(OUTCOMES);
+const PAIDS=[['yes','Collected'],['no','Not collected'],['not_due','Nothing due today']];
+const PAID=Object.fromEntries(PAIDS);
+const WORK={'needs scheduling':'Needs scheduling',scheduled:'Scheduled','in progress':'In progress','complete unrated':'Finished','complete rated':'Finished','user canceled':'Canceled','pro canceled':'Canceled'};
+const workWord=s=>WORK[s]||s||'Unknown';
+const needsOffice=e=>!!String(e.close_out||'').trim()||e.paid==='no'||['needs_part','return_visit','quote_given','no_one_home'].includes(e.outcome);
+
+const PART_OPEN=['need_to_order','ordered','backordered','shipped','received'];
+const PART_WORD={need_to_order:'Need to order',ordered:'Ordered',backordered:'Backordered',shipped:'Shipped',received:'Received'};
+const S={session:null,me:null,aal:null,tab:'mine',date:todayCT(),jobs:[],rep:null,ent:{},parts:[],notes:{},showOffice:{},warnParts:false,
+  sum:{jobs:[],reps:[],ents:[]},loading:false,err:'',busy:false,result:null};
+const allowed=()=>!!S.me&&['csr','admin','tech'].includes(S.me.role);
+const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
+const canReport=()=>!!S.me&&!!S.me.hcp_employee_id;
+const locked=()=>!!S.rep&&S.rep.status==='sent';
+
+let toastTimer;
+function toast(msg,bad){const t=$('toast');t.textContent=msg;t.className=bad?'bad':'';t.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>{t.hidden=true},bad?7000:3500)}
+
+/* ---------- loading ---------- */
+async function whoami(){S.me=await Auth.profile(S.session);Object.assign(S,await Auth.assurance(S.session))}
+async function load(){
+  if(DEMO){render();return}
+  S.loading=true;S.err='';render();
+  try{if(S.tab==='mine')await loadMine();else await loadSummary()}
+  catch(e){S.err=e.message||String(e)}
+  S.loading=false;render();
+}
+const JOB_COLS='id,hcp_job_id,job_number,customer_name,city,job_type,description,work_status,scheduled_start,completed_at,total_cents,balance_cents,tech_names,tech_hcp_ids';
+async function dayJobs(onlyMine){
+  let q=SB.from('jobs').select(JOB_COLS).is('deleted_at',null).is('canceled_at',null)
+    .gte('scheduled_start',dayStart(S.date)).lt('scheduled_start',dayStart(nextDay(S.date))).order('scheduled_start');
+  if(onlyMine)q=q.contains('tech_hcp_ids',[S.me.hcp_employee_id]);
+  const {data,error}=await q.limit(500);if(error)throw error;return data||[];
+}
+async function loadMine(){
+  if(!canReport()){S.jobs=[];S.rep=null;S.ent={};return}
+  S.jobs=await dayJobs(true);
+  const nums=S.jobs.map(j=>j.job_number).filter(Boolean);
+  if(nums.length){const p=await SB.from('parts').select('id,tag,job_number,part_number,description,qty,status').in('job_number',nums);if(p.error)throw p.error;S.parts=p.data||[]}else S.parts=[];
+  const r=await SB.from('eod_reports').select('*').eq('user_id',S.me.id).eq('work_date',S.date).maybeSingle();
+  if(r.error)throw r.error;S.rep=r.data||null;S.ent={};
+  if(S.rep){const e=await SB.from('eod_job_entries').select('*').eq('report_id',S.rep.id);if(e.error)throw e.error;
+    for(const x of e.data||[])S.ent[x.job_id]=x}
+}
+async function loadSummary(){
+  const jobs=await dayJobs(false);
+  const r=await SB.from('eod_reports').select('*').eq('work_date',S.date);if(r.error)throw r.error;
+  const ids=(r.data||[]).map(x=>x.id);
+  let ents=[];if(ids.length){const e=await SB.from('eod_job_entries').select('*').in('report_id',ids);if(e.error)throw e.error;ents=e.data||[]}
+  S.sum={jobs,reps:r.data||[],ents};
+}
+
+/* ---------- saving (as you go) ---------- */
+async function ensureReport(){
+  if(S.rep)return S.rep;
+  if(DEMO){S.rep={id:'demo-r',status:'draft',work_date:S.date,day_note:''};return S.rep}
+  const {data,error}=await SB.from('eod_reports').insert({work_date:S.date,user_name:S.me.display_name||S.me.email}).select().single();
+  if(error)throw error;S.rep=data;return data;
+}
+async function saveEntry(jobId,patch){
+  if(locked())return;
+  const cur=S.ent[jobId]||{job_id:jobId,outcome:null,paid:'not_due',note:'',close_out:''};
+  Object.assign(cur,patch);S.ent[jobId]=cur;
+  if(!cur.outcome){return}                       /* nothing is saved until "what happened" is picked */
+  try{
+    const rep=await ensureReport();
+    if(DEMO){cur.id=cur.id||'demo-'+jobId;return}
+    const row={outcome:cur.outcome,paid:cur.paid,note:cur.note||'',close_out:cur.close_out||''};
+    if(cur.id){const {error}=await SB.from('eod_job_entries').update(row).eq('id',cur.id);if(error)throw error}
+    else{const {data,error}=await SB.from('eod_job_entries').insert({report_id:rep.id,job_id:jobId,...row}).select().single();if(error)throw error;Object.assign(cur,data)}
+  }catch(e){toast('Not saved: '+(e.message||e),true)}
+}
+async function saveDayNote(v){
+  if(locked())return;
+  try{const rep=await ensureReport();rep.day_note=v;if(DEMO)return;
+    const {error}=await SB.from('eod_reports').update({day_note:v}).eq('id',rep.id);if(error)throw error}
+  catch(e){toast('Not saved: '+(e.message||e),true)}
+}
+const partsOf=j=>S.parts.filter(p=>String(p.job_number)===String(j.job_number)&&PART_OPEN.includes(p.status));
+/* Jobs marked "Needs a part" that have nothing open on the Parts desk yet. */
+const partsMissing=()=>S.jobs.filter(j=>S.ent[j.id]&&S.ent[j.id].outcome==='needs_part'&&!partsOf(j).length);
+/* The job's notes already in Housecall Pro (from the copy the Hub keeps). The database checks access and logs the look. */
+async function showNotes(jobId){
+  if(S.notes[jobId]){S.notes[jobId].open=!S.notes[jobId].open;keepRender();return}
+  S.notes[jobId]={open:true,loading:true,list:[]};keepRender();
+  try{
+    if(DEMO){S.notes[jobId]={open:true,list:jobId==='j1'?['Replaced defrost heater, tested 20 min. Unit cooling.']:[]}}
+    else{const {data,error}=await SB.rpc('job_details',{p_job:jobId});if(error)throw error;
+      S.notes[jobId]={open:true,list:((data&&data.notes)||[]).map(String).filter(Boolean)}}
+  }catch(e){S.notes[jobId]={open:true,list:[],err:e.message||String(e)}}
+  keepRender();
+}
+/* Put a part on the Parts desk as "Need to order", straight from the report. */
+async function addPart(jobId){
+  const j=S.jobs.find(x=>x.id===jobId);if(!j)return;
+  const box=document.querySelector(`[data-job="${jobId}"]`);
+  const pn=box.querySelector('[data-p="pn"]').value.trim().toUpperCase(),desc=box.querySelector('[data-p="desc"]').value.trim(),qty=Math.max(1,parseInt(box.querySelector('[data-p="qty"]').value,10)||1);
+  if(!pn&&!desc){toast('Type the part number, or describe the part if you do not have the number.',true);return}
+  const row={job_number:String(j.job_number||''),hcp_job_id:j.hcp_job_id||null,customer_name:j.customer_name||'',appliance:j.job_type||'',
+    part_number:pn,description:desc,qty,notes:'Added from the end-of-day report'};
+  if(!row.job_number){toast('This job has no job number, so add the part on the Parts desk.',true);return}
+  try{
+    if(DEMO)S.parts.push({id:'p'+Date.now(),tag:'P0'+(1100+S.parts.length),...row,status:'need_to_order'});
+    else{const {data,error}=await SB.from('parts').insert(row).select('id,tag,job_number,part_number,description,qty,status').single();if(error)throw error;S.parts.push(data)}
+    toast('Added to the Parts desk under Need to order.');keepRender();
+  }catch(e){toast('Not added: '+(e.message||e),true)}
+}
+function keepRender(){const y=window.scrollY;render();window.scrollTo(0,y)}
+async function send(force){
+  const missing=S.jobs.filter(j=>!(S.ent[j.id]&&S.ent[j.id].outcome));
+  if(missing.length){toast(`Pick what happened on every job first. ${missing.length} still to do.`,true);
+    const el=document.querySelector(`[data-job="${missing[0].id}"]`);if(el)el.scrollIntoView({behavior:'smooth',block:'center'});return}
+  if(!force&&partsMissing().length){S.warnParts=true;render();const w=document.getElementById('partWarn');if(w)w.scrollIntoView({block:'center'});return}
+  S.warnParts=false;S.busy=true;render();
+  try{
+    if(DEMO){await new Promise(r=>setTimeout(r,500));S.rep.status='sent';S.rep.sent_at=new Date().toISOString();
+      for(const k in S.ent)S.ent[k].hcp_note_status='sent';S.result={ok:true,watch:'posted'}}
+    else{
+      /* Save any typing still in the boxes before sending. */
+      for(const el of document.querySelectorAll('textarea[data-f]')){const j=el.closest('[data-job]');if(j)await saveEntry(j.dataset.job,{[el.dataset.f]:el.value})}
+      const {data,error}=await SB.functions.invoke('eod-send',{body:{report_id:S.rep.id}});
+      if(error){let m=error.message;try{m=(await error.context.json()).error||m}catch(_){}throw new Error(m)}
+      S.result=data;await loadMine();
+    }
+    toast(S.result&&S.result.ok?'Report sent. Thanks.':'Report sent, but some notes did not reach Housecall Pro. See below.',!(S.result&&S.result.ok));
+  }catch(e){toast('Not sent: '+(e.message||e),true)}
+  S.busy=false;render();
+}
+
+/* ---------- views ---------- */
+function vTabs(){
+  if(!office()||!canReport())return '';
+  const b=(t,l)=>`<button data-a="tab" data-t="${t}" aria-pressed="${S.tab===t}">${l}</button>`;
+  return `<div class="tabs">${b('sum','Daily summary')}${canReport()?b('mine','My report'):''}</div>`;
+}
+function vDate(){
+  return `<label class="fld" style="max-width:200px"><span>Day</span><input type="date" id="day" value="${esc(S.date)}" max="${esc(todayCT())}"></label>`;
+}
+function vEntry(j){
+  const e=S.ent[j.id]||{},ro=locked(),nt=S.notes[j.id];
+  const offOpen=S.showOffice[j.id]||!!String(e.close_out||'').trim();
+  const opt=(f,list,cur)=>list.map(([v,l])=>`<button type="button" data-a="pick" data-f="${f}" data-v="${v}" aria-pressed="${cur===v}" ${ro?'disabled':''}>${esc(l)}</button>`).join('');
+  const hcp=e.hcp_note_status==='sent'?pill('Note added in Housecall Pro','good'):e.hcp_note_status==='failed'?pill('Note not in Housecall Pro: '+(e.hcp_note_error||'failed'),'bad'):'';
+  return `<section class="job" data-job="${esc(j.id)}">
+    <div class="name">#${esc(j.job_number||'')} ${esc(j.customer_name||'')} <span class="muted">${esc(j.city||'')}</span>
+      ${e.outcome?pill(OUT[e.outcome],'good'):pill('Not filled in','warn')} ${hcp}</div>
+    <div class="muted">${esc([fmtTime(j.scheduled_start),j.job_type,j.description].filter(Boolean).join(' · '))}</div>
+    <div class="fld"><span class="lbl">What happened</span><div class="choices">${opt('outcome',OUTCOMES,e.outcome)}</div></div>
+    ${e.outcome==='needs_part'?vParts(j,ro):''}
+    <div class="fld"><span class="lbl">Payment</span><div class="choices">${opt('paid',PAIDS,e.paid||'not_due')}</div></div>
+    <div class="fld"><span class="lbl">Job notes</span>
+      <div><button type="button" data-a="notes" aria-expanded="${!!(nt&&nt.open)}">${nt&&nt.open?'Hide':'See'} the notes already in Housecall Pro</button></div>
+      ${nt&&nt.open?`<div class="hcpnotes">${nt.loading?'<span class="muted">Loading…</span>':nt.err?`<span class="muted">${esc(nt.err)}</span>`:nt.list.length?nt.list.map(n=>`<div class="txt">${esc(n)}</div>`).join(''):'<span class="muted">No notes on this job yet.</span>'}</div>`:''}</div>
+    <label class="fld"><span>Add a note for Housecall Pro (skip it if the notes there already say it)</span>
+      <textarea data-f="note" maxlength="4000" ${ro?'disabled':''}>${esc(e.note||'')}</textarea></label>
+    ${offOpen?`<label class="fld"><span>What the office needs to do</span>
+      <textarea data-f="close_out" maxlength="1000" ${ro?'disabled':''}>${esc(e.close_out||'')}</textarea></label>`
+      :`<div><button type="button" data-a="office" ${ro?'disabled':''}>Let the office know something</button></div>`}
+  </section>`;
+}
+function vParts(j,ro){
+  const list=partsOf(j);
+  return `<div class="partsbox">
+    ${list.length?`<div><span class="lbl">Already on the Parts desk</span>${list.map(p=>`<div>${pill(PART_WORD[p.status]||p.status,'info')} ${esc(p.tag||'')} ${esc(p.part_number||'')} ${esc(p.description||'')}${p.qty>1?' × '+p.qty:''}</div>`).join('')}</div>`
+      :`<div>${pill('Not on the Parts desk yet','warn')}</div>`}
+    ${ro?'':`<div class="lbl">${list.length?'Add another part':'Add the part so the office can order it'}</div>
+    <div class="prow"><label class="fld"><span>Part number</span><input data-p="pn" autocomplete="off"></label>
+      <label class="fld"><span>What it is</span><input data-p="desc" autocomplete="off"></label>
+      <label class="fld qty"><span>Qty</span><input data-p="qty" type="number" min="1" value="1" inputmode="numeric"></label></div>
+    <div><button type="button" data-a="addpart">Add to the Parts desk</button></div>`}
+  </div>`;
+}
+function vMine(){
+  if(!canReport())return `<div class="notice">Your account is not linked to a Housecall Pro technician yet, so there are no jobs to report on. Ask Jake to link it in Settings.</div>`;
+  const done=S.jobs.filter(j=>S.ent[j.id]&&S.ent[j.id].outcome).length,ro=locked();
+  const isToday=S.date===todayCT();
+  let top='';
+  if(ro){const fails=Object.values(S.ent).filter(e=>e.hcp_note_status==='failed').length;
+    top=`<div class="notice ${fails||S.rep.watch_error?'bad':'good'}">Sent at ${esc(fmtTime(S.rep.sent_at))}. ${fails?`${fails} note${fails>1?'s':''} did not reach Housecall Pro. Press Try again.`:'Every note is in Housecall Pro.'}
+      ${S.rep.watch_posted_at?' Close-out items are in Customer Watch.':S.rep.watch_error?' Customer Watch: '+esc(S.rep.watch_error):''}</div>`}
+  return `${top}
+    ${S.jobs.length?S.jobs.map(vEntry).join(''):`<div class="notice">No jobs are assigned to you in Housecall Pro for ${esc(dayLabel(S.date))}.</div>`}
+    <label class="fld" style="margin-top:16px"><span>Anything else about the day (truck, stock, hours)</span>
+      <textarea id="dayNote" ${ro?'disabled':''}>${esc((S.rep&&S.rep.day_note)||'')}</textarea></label>
+    ${S.warnParts&&!ro?`<div class="notice" id="partWarn">${partsMissing().length} job${partsMissing().length>1?'s need':' needs'} a part that is not on the Parts desk yet:
+      ${partsMissing().map(j=>`<a href="#" data-a="goto" data-id="${esc(j.id)}">#${esc(j.job_number||'')} ${esc(j.customer_name||'')}</a>`).join(', ')}.
+      Add the part on that job, or send anyway and the office will see it in Customer Watch.
+      <div style="margin-top:8px"><button data-a="sendanyway">Send anyway</button></div></div>`:''}
+    <div class="sendbar">
+      <div class="grow muted">${ro?'This report is sent and locked.':`${done} of ${S.jobs.length} jobs filled in.${isToday?' Send by '+DUE+'.':''} Saved as you go.`}</div>
+      ${ro?((Object.values(S.ent).some(e=>e.hcp_note_status==='failed')||S.rep.watch_error)?'<button class="primary" data-a="send">Try again</button>':'')
+        :`<button class="primary" data-a="send" ${S.busy||!S.jobs.length?'disabled':''}>${S.busy?'Sending…':'Send report'}</button>`}
+    </div>`;
+}
+function vSummary(){
+  const {jobs,reps,ents}=S.sum;
+  const entOf=Object.fromEntries(ents.map(e=>[e.job_id,e]));
+  const repOf=Object.fromEntries(reps.map(r=>[r.id,r]));
+  const techs={};
+  for(const j of jobs)for(const n of (j.tech_names&&j.tech_names.length?j.tech_names:['Not assigned']))(techs[n]=techs[n]||[]).push(j);
+  const open=jobs.filter(j=>!/complete/.test(j.work_status||''));
+  const owed=jobs.filter(j=>j.balance_cents>0);
+  const flagged=ents.filter(needsOffice);
+  /* A technician counts as reported when any of their jobs is in a sent report (names in the Hub and in
+     Housecall Pro can differ, so this goes by the jobs, not the name). */
+  const sentFor=list=>list.some(j=>entOf[j.id]&&repOf[entOf[j.id].report_id]&&repOf[entOf[j.id].report_id].status==='sent');
+  const notSent=Object.entries(techs).filter(([n,l])=>n!=='Not assigned'&&!sentFor(l)).length;
+  const stat=(n,l)=>`<div class="stat"><b>${n}</b>${esc(l)}</div>`;
+  const techBlock=([name,list])=>{
+    const rs=[...new Set(list.map(j=>entOf[j.id]&&repOf[entOf[j.id].report_id]).filter(Boolean))];
+    const sent=rs.filter(r=>r.status==='sent');
+    const state=!rs.length?pill('No report yet','warn'):sent.length?pill('Report sent '+fmtTime(sent[0].sent_at),'good'):pill('Started, not sent','warn');
+    return `<div class="tech"><header><h2>${esc(name)}</h2>${state}<span class="muted">${list.length} job${list.length>1?'s':''}</span></header>
+      ${list.map(j=>{const e=entOf[j.id];const r=e&&repOf[e.report_id];
+        return `<div class="line"><div class="main">
+          <div><b>#${esc(j.job_number||'')}</b> ${esc(j.customer_name||'')} <span class="muted">${esc(j.city||'')} · ${esc(workWord(j.work_status))}</span></div>
+          <div>${e?pill(OUT[e.outcome],e.outcome==='fixed'?'good':'warn')+' '+pill('Payment: '+PAID[e.paid],e.paid==='no'?'bad':''):pill('Not reported','warn')}
+            ${e&&e.hcp_note_status==='failed'?pill('Note not in Housecall Pro','bad'):''} ${j.balance_cents>0?pill('Balance '+money(j.balance_cents),'bad'):''}</div>
+          ${e&&e.note?`<div class="txt">${esc(e.note)}</div>`:''}
+          ${e&&e.close_out?`<div class="txt"><b>Office to do:</b> ${esc(e.close_out)}</div>`:''}
+        </div></div>`}).join('')}
+      ${rs.filter(r=>r.day_note).map(r=>`<div class="line"><div class="main"><span class="muted">About the day</span><div class="txt">${esc(r.day_note)}</div></div></div>`).join('')}
+    </div>`};
+  return `<div class="stats">${stat(jobs.length,'jobs on the schedule')}${stat(notSent,'technicians not sent yet')}
+    ${stat(flagged.length,'jobs need the office')}${stat(open.length,'not marked finished in Housecall Pro')}${stat(money(owed.reduce((a,j)=>a+j.balance_cents,0)),'balances owed')}</div>
+    ${Object.entries(techs).sort().map(techBlock).join('')||`<div class="notice">No jobs on the schedule for ${esc(dayLabel(S.date))}.</div>`}`;
+}
+function vPage(){
+  if(S.tab==='sum'&&!office())S.tab='mine';
+  return `<div class="wrap">
+    <div class="head"><h1>End of day</h1><span class="grow"></span>${vDate()}
+      <p class="muted">${esc(dayLabel(S.date))}${S.tab==='mine'?'. Fill in each job, then send.':'. Every technician\'s day.'}</p></div>
+    ${vTabs()}
+    ${S.err?`<div class="notice bad">${esc(S.err)}</div>`:''}
+    ${S.loading?'<p class="muted">Loading…</p>':S.tab==='mine'?vMine():vSummary()}
+  </div>`;
+}
+function vNoAccess(){return `<div class="card"><h2>Waiting for access</h2><p>This account cannot open End of day. Ask Jake to set your role.</p><a class="btn" href="../home/">Go to Home</a></div>`}
+function render(){
+  if(window.AppShell)AppShell.set(S.session||DEMO?S.me:null);
+  $('app').innerHTML=DEMO?vPage():!SB?'<div class="card"><h2>End of day</h2><p>This page is missing its configuration (config.js).</p></div>'
+    :!S.session?Auth.loginForm('City Appliance End of day'):!allowed()?vNoAccess()
+    :S.aal!=='aal2'?Auth.codeForm('End of day shows job details.','../',S.next):vPage();
+}
+
+/* ---------- events ---------- */
+document.addEventListener('click',async e=>{const el=e.target.closest('[data-a]');if(!el||el.disabled)return;const a=el.dataset.a;
+  if(a==='tab'){S.tab=el.dataset.t;load()}
+  if(a==='pick'){const job=el.closest('[data-job]').dataset.job;await saveEntry(job,{[el.dataset.f]:el.dataset.v});
+    const keep=window.scrollY;render();window.scrollTo(0,keep)}
+  if(a==='send')send();
+  if(a==='sendanyway')send(true);
+  if(a==='notes')showNotes(el.closest('[data-job]').dataset.job);
+  if(a==='addpart')addPart(el.closest('[data-job]').dataset.job);
+  if(a==='office'){S.showOffice[el.closest('[data-job]').dataset.job]=true;keepRender()}
+  if(a==='goto'){e.preventDefault();const t=document.querySelector(`[data-job="${el.dataset.id}"]`);if(t)t.scrollIntoView({behavior:'smooth',block:'center'})}
+  if(a==='signout')await Auth.signOut();
+});
+document.addEventListener('change',e=>{
+  if(e.target.id==='day'&&e.target.value){S.date=e.target.value;S.result=null;if(DEMO)demo();else load();return}
+  if(e.target.id==='dayNote'){saveDayNote(e.target.value);return}
+  const f=e.target.dataset&&e.target.dataset.f,j=e.target.closest&&e.target.closest('[data-job]');
+  if(f&&j){const ent=S.ent[j.dataset.job];if(!ent||!ent.outcome){S.ent[j.dataset.job]={...(ent||{job_id:j.dataset.job,paid:'not_due'}),[f]:e.target.value};toast('Pick what happened too, so this saves.');return}
+    saveEntry(j.dataset.job,{[f]:e.target.value})}
+});
+document.addEventListener('submit',async e=>{if(e.target.id!=='login')return;e.preventDefault();
+  const msg=$('lgMsg');msg.textContent='Signing in…';
+  const {data,error}=await Auth.signIn($('lgEmail').value,$('lgPass').value);
+  if(error){msg.textContent=error.message;return}
+  S.session=data.session;await whoami();start()});
+
+/* ---------- stand-in data, local preview only ---------- */
+function demo(){
+  const at=h=>{const t=new Date(dayStart(S.date));t.setUTCHours(t.getUTCHours()+h);return t.toISOString()};
+  const J=(n,h,name,city,type,desc,tech,st,bal)=>({id:'j'+n,hcp_job_id:'h'+n,job_number:String(7700+n),scheduled_start:at(h),customer_name:name,city,job_type:type,description:desc,tech_names:[tech],work_status:st||'scheduled',balance_cents:bal||0});
+  S.me=DEMO_ROLE==='office'?{id:'m',display_name:'Demo Manager',email:'demo@example.com',role:'csr',manager:true,hcp_employee_id:null}
+    :{id:'t1',display_name:'Tech One',email:'tech@example.com',role:'tech',hcp_employee_id:'pro_1'};
+  S.aal='aal2';S.tab=office()?'sum':'mine';
+  const all=[J(1,9,'Sample Customer A','Kyle','Refrigerator','Not cooling','Tech One','complete unrated'),
+    J(2,11,'Sample Customer B','Buda','Dryer','No heat','Tech One','complete unrated',8900),
+    J(3,14,'Sample Customer C','San Marcos','Dishwasher','Not draining','Tech One','in progress'),
+    J(4,10,'Sample Customer D','Wimberley','Washer','Loud on spin','Tech Two','complete unrated'),
+    J(5,15,'Sample Customer E','Lockhart','Oven','Bake not heating','Tech Two','scheduled')];
+  if(office()){
+    S.sum={jobs:all,reps:[{id:'r1',user_name:'Tech One',status:'sent',sent_at:at(17.7),day_note:'Truck low on dryer belts.'}],
+      ents:[{report_id:'r1',job_id:'j1',outcome:'fixed',paid:'yes',note:'Replaced defrost heater. Tested 20 minutes.',close_out:''},
+        {report_id:'r1',job_id:'j2',outcome:'needs_part',paid:'no',note:'Heating element open. Customer wants to pay when we return.',close_out:'Order element WP3387747 and book return.',hcp_note_status:'sent'},
+        {report_id:'r1',job_id:'j3',outcome:'quote_given',paid:'yes',note:'Quoted pump replacement.',close_out:'Call back Thursday for answer.'}]};
+  }else{S.parts=[{id:'p1',tag:'P01101',job_number:'7702',part_number:'WP3387747',description:'Heating element',qty:1,status:'need_to_order'}];S.jobs=all.filter(j=>j.tech_names[0]==='Tech One');S.rep=null;S.ent={j1:{job_id:'j1',id:'e1',outcome:'fixed',paid:'yes',note:'Replaced defrost heater.',close_out:''}};S.rep={id:'demo-r',status:'draft',work_date:S.date,day_note:''}}
+  render();
+}
+
+async function start(){
+  render();
+  if(S.session&&allowed()&&S.aal==='aal2'){S.tab=office()?'sum':'mine';load()}
+}
+(async function boot(){
+  if(DEMO){demo();return}
+  if(!SB){render();return}
+  S.session=await Auth.session(s=>{S.session=s});
+  if(S.session)await whoami();
+  start();
+})();
+</script>
+</body>
+</html>
