@@ -267,12 +267,39 @@ function dPart(p){
   </div>
   <div class="dfoot">${lead()&&!['cancelled','credited','installed','stocked'].includes(p.status)?`<button class="ghost" data-a="cancel" data-id="${p.id}">Cancel this part</button>`:''}<span class="grow"></span>
    <button data-a="print" data-id="${p.id}">Print tag</button>${o&&p.status==='received'?`<button data-a="tolabels" data-id="${p.id}">${p.label_printed_at?'Print label again':'Print label'}</button>`:''}<button class="primary" data-a="save" data-id="${p.id}">Save</button></div>`}
+/* Job lookup for the request form: the Hub's own copy of Housecall Pro jobs. The database decides which jobs
+   each person sees (office: all; technicians: their own jobs from 2 days ago to 5 days ahead; senior: all),
+   and only after the 6-digit code. No phone numbers or addresses are read here. */
+const JOB_COLS='hcp_job_id,job_number,customer_name,city,description,scheduled_start,work_status';
+const jobDay=iso=>new Date(iso).toLocaleDateString('en-US',{timeZone:'America/Chicago',weekday:'short',month:'short',day:'numeric'});
+const cleanApp=t=>String(t||'').replace(/\s*-\s*$/,'').trim().slice(0,60);
+/* Fill the appliance from the job unless the person typed their own. */
+function setApp(r,desc){const a=cleanApp(desc);if(a&&(!r.appliance.trim()||r.appliance===r.autoApp)){r.appliance=a;r.autoApp=a}}
+function setCust(r,name){const n=String(name||'').trim();if(n&&(!r.customer_name.trim()||r.customer_name===r.autoCust)){r.customer_name=n;r.autoCust=n}}
+function useJob(r,j){r.job_number=r.linkedNo=String(j.job_number||'');r.hcp_job_id=j.hcp_job_id||null;setCust(r,j.customer_name);setApp(r,j.description)}
+/* The job number was changed by hand: drop the link and anything filled in from the old job. */
+function unlink(r){r.hcp_job_id=null;r.linkedNo='';if(r.autoCust&&r.customer_name===r.autoCust)r.customer_name='';if(r.autoApp&&r.appliance===r.autoApp)r.appliance='';r.autoCust=r.autoApp=''}
+async function noJobsMsg(){let a=null;try{a=(await Auth.assurance(S.session)).aal}catch(e){}
+  return a!=='aal2'?'No jobs shown: enter your 6-digit sign-in code on the Jobs page first, then try again.':office()?'No job found. Try the Housecall Pro search below, or type the job number.':'No job found among your jobs. Type the job number from Housecall Pro.'}
+async function myJobs(){const r=S.req;r.jbusy=true;renderDlg();
+  const {data,error}=await SB.from('jobs').select(JOB_COLS).is('deleted_at',null).not('scheduled_start','is',null).order('scheduled_start').limit(30);
+  if(S.req!==r)return;r.jbusy=false;
+  if(error)r.jmsg='Could not load your jobs: '+error.message;else{r.found=data||[];r.mine=true;if(!r.found.length)r.jmsg=await noJobsMsg()}
+  renderDlg()}
+/* A job number typed by hand: fill the customer and appliance from the Hub's copy, when found. */
+async function fillFromNumber(jn){const r=S.req,k=String(jn||'').trim();if(!r||!k||k===r.linkedNo)return;
+  const {data}=await SB.from('jobs').select(JOB_COLS).eq('job_number',k).is('deleted_at',null).limit(1);
+  if(S.req!==r||r.job_number.trim()!==k||!data||!data.length)return;
+  useJob(r,data[0]);renderDlg()}
 function dRequest(){
   const r=S.req,o=office();
   const f=(label,k,cls,attrs)=>`<label class="fld ${cls||''}"><span>${label}</span><input id="rq-${k}" data-req="${k}" value="${esc(r[k])}" ${attrs||''}></label>`;
   return `<div class="dhead"><h2>Request a part</h2><span class="grow"></span><button class="ghost small" data-a="close">Close</button></div>
   <div class="dbody">
-   ${o?`<div><h3>Find the job in Housecall Pro</h3><div class="row" style="margin-top:6px"><input id="rq-hq" data-req="hq" value="${esc(r.hq)}" placeholder="Customer name or phone" style="flex:1" aria-label="Customer search"><button data-a="hsearch">${r.busy?'Searching…':'Search'}</button></div>
+   <div><h3>Find the job</h3><div class="row" style="margin-top:6px"><input id="rq-jq" data-req="jq" value="${esc(r.jq||'')}" placeholder="Job number, customer or city" style="flex:1" aria-label="Job search"><button data-a="jsearch">${r.jbusy?'Searching…':'Search'}</button></div>
+     ${r.jmsg?`<div class="notice">${esc(r.jmsg)}</div>`:''}
+     ${r.found&&r.found.length?`<div class="hits" style="margin-top:8px"><span class="muted">${r.mine?'Your jobs. Pick one:':'Pick the job:'}</span>${r.found.map((j,i)=>`<button class="hit" data-a="jpick" data-i="${i}"><b>#${esc(j.job_number||'')}</b> ${esc(j.customer_name||'')}${j.city?' · '+esc(j.city):''} · ${esc(j.scheduled_start?jobDay(j.scheduled_start):(j.work_status||''))}${j.description?`<br><span class="muted">${esc(String(j.description).slice(0,120))}</span>`:''}</button>`).join('')}</div>`:''}</div>
+   ${o?`<div><h3>Not listed yet? Search Housecall Pro</h3><div class="row" style="margin-top:6px"><input id="rq-hq" data-req="hq" value="${esc(r.hq)}" placeholder="Customer name or phone" style="flex:1" aria-label="Customer search"><button data-a="hsearch">${r.busy?'Searching…':'Search'}</button></div>
      ${r.msg?`<div class="notice">${esc(r.msg)}</div>`:''}
      ${r.jobs?`<div class="hits" style="margin-top:8px"><span class="muted">Jobs for ${esc(r.custName)}. Pick one:</span>${r.jobs.length?r.jobs.map((j,i)=>`<button class="hit" data-a="hjob" data-i="${i}"><b>#${esc(j.invoice_number||'')}</b> · ${esc(j.work_status||'')} · ${esc(((j.schedule&&j.schedule.scheduled_start)||j.created_at||'').slice(0,10))}${j.description?`<br><span class="muted">${esc(String(j.description).slice(0,120))}</span>`:''}</button>`).join(''):'<span class="muted">No jobs on file for this customer.</span>'}</div>`
       :r.custs?`<div class="hits" style="margin-top:8px">${r.custs.length?r.custs.map((c,i)=>`<button class="hit" data-a="hcust" data-i="${i}"><b>${esc([c.first_name,c.last_name].filter(Boolean).join(' ')||c.company||'(no name)')}</b> <span class="muted">${esc([c.mobile_number,c.home_number,c.email].filter(Boolean).join(' · '))}</span></button>`).join(''):'<span class="muted">No customers found.</span>'}</div>`:''}</div>`:''}
@@ -342,9 +369,9 @@ const A={
   open:d=>openPart(d.id),
   opensib:d=>openPart(d.id),
   close:()=>closeDlg(),
-  request:()=>{S.req={hq:'',job_number:'',hcp_job_id:null,customer_name:'',appliance:'',part_number:'',description:'',qty:1,notes:'',sug_vendor:'',sug_note:'',custs:null,jobs:null,custName:'',busy:false,msg:'',ordered:false,vendor:'',other:'',order:'',tracking:'',eta:''};S.dlg={type:'request'};renderDlg()},
+  request:()=>{S.req={hq:'',job_number:'',hcp_job_id:null,customer_name:'',appliance:'',part_number:'',description:'',qty:1,notes:'',sug_vendor:'',sug_note:'',custs:null,jobs:null,custName:'',busy:false,msg:'',ordered:false,vendor:'',other:'',order:'',tracking:'',eta:'',jq:'',found:null,jmsg:'',jbusy:false,mine:false,autoApp:''};S.dlg={type:'request'};renderDlg();if(!office())myJobs()},
   vendors:()=>{S.dlg={type:'vendors'};renderDlg()},
-  addpart:d=>{const p=part(d.id);A.request();Object.assign(S.req,{job_number:String(p.job_number||''),hcp_job_id:p.hcp_job_id||null,customer_name:p.customer_name||'',appliance:p.appliance||''});renderDlg();const el=$('rq-part_number');if(el)el.focus()},
+  addpart:d=>{const p=part(d.id);A.request();Object.assign(S.req,{job_number:String(p.job_number||''),linkedNo:String(p.job_number||''),hcp_job_id:p.hcp_job_id||null,customer_name:p.customer_name||'',appliance:p.appliance||''});renderDlg();const el=$('rq-part_number');if(el)el.focus()},
   order:async d=>{const p=part(d.id),pk=pickOf(p),v=S.vendors.find(x=>x.id===pk.vendor);if(!v){toast('Pick the vendor first.',true);return}
     const other=isOther(v)?(pk.other||'').trim():null;if(isOther(v)&&!other){toast('Type the vendor name for Other.',true);return}
     const name=other||v.name,po=/amazon/i.test(name)?null:`${p.job_number}-${lastName(p.customer_name)}`.replace(/-$/,''),ono=(pk.order||'').trim()||null;
@@ -369,10 +396,17 @@ const A={
     r.busy=true;r.msg='';r.jobs=null;renderDlg();
     try{const res=await hcp('customer_search',{q});r.custs=(res&&res.customers)||[]}catch(e){r.msg='Housecall Pro search failed: '+e.message;r.custs=null}
     r.busy=false;renderDlg()},
-  hcust:async d=>{const r=S.req,c=r.custs[+d.i];r.custName=[c.first_name,c.last_name].filter(Boolean).join(' ')||c.company||'';r.customer_name=r.custName;r.msg='Loading jobs…';renderDlg();
+  hcust:async d=>{const r=S.req,c=r.custs[+d.i];r.custName=[c.first_name,c.last_name].filter(Boolean).join(' ')||c.company||'';r.customer_name=r.autoCust=r.custName;r.msg='Loading jobs…';renderDlg();
     try{const res=await hcp('customer_jobs',{customer_id:c.id});r.jobs=(res&&res.jobs)||[];r.msg=''}catch(e){r.msg='Could not load jobs: '+e.message}
     renderDlg()},
-  hjob:d=>{const r=S.req,j=r.jobs[+d.i];r.job_number=String(j.invoice_number||'');r.hcp_job_id=j.id||null;if(!r.appliance&&j.description)r.appliance=String(j.description).slice(0,60);r.jobs=null;r.custs=null;r.msg=`Linked to Housecall Pro job #${r.job_number}.`;renderDlg()},
+  hjob:d=>{const r=S.req,j=r.jobs[+d.i];r.job_number=r.linkedNo=String(j.invoice_number||'');r.hcp_job_id=j.id||null;setApp(r,j.description);r.jobs=null;r.custs=null;r.msg=`Linked to Housecall Pro job #${r.job_number}.`;renderDlg()},
+  jsearch:async()=>{const r=S.req,q=(r.jq||'').trim();if(q.length<2){r.jmsg='Type at least two letters or digits.';renderDlg();return}
+    const safe=q.replace(/[,()%*\\]/g,' ').trim();r.jbusy=true;r.jmsg='';renderDlg();
+    const {data,error}=await SB.from('jobs').select(JOB_COLS).is('deleted_at',null).or(`job_number.ilike.%${safe}%,customer_name.ilike.%${safe}%,city.ilike.%${safe}%`).order('scheduled_start',{ascending:false,nullsFirst:false}).limit(20);
+    if(S.req!==r)return;r.jbusy=false;r.mine=false;
+    if(error){r.found=null;r.jmsg='Search failed: '+error.message}else{r.found=data||[];if(!r.found.length)r.jmsg=await noJobsMsg()}
+    renderDlg()},
+  jpick:d=>{const r=S.req,j=r.found[+d.i];useJob(r,j);r.found=null;r.custs=null;r.jobs=null;r.msg='';r.jmsg=`Linked to job #${r.job_number}.`;renderDlg();const el=$('rq-part_number');if(el)el.focus()},
   submit:async()=>{const r=S.req;if(!r.job_number.trim()||!r.part_number.trim()){toast('Job number and part number are required.',true);return}
     const row={job_number:r.job_number.trim(),hcp_job_id:r.hcp_job_id,customer_name:r.customer_name.trim(),appliance:r.appliance.trim(),
       part_number:r.part_number.trim().toUpperCase(),description:r.description.trim(),qty:Math.max(1,parseInt(r.qty,10)||1),notes:r.notes.trim()||null,triage:!!r.triage};
@@ -411,7 +445,7 @@ document.addEventListener('change',async e=>{const el=e.target;
   if(el.dataset.reqcheck&&S.req){S.req.ordered=el.checked;renderDlg();return}
   if(el.dataset.reqtriage&&S.req){S.req.triage=el.checked;return}
   if(el.dataset.req==='job_rule'&&S.req){S.req.job_rule=el.value;return}
-  if(el.dataset.req==='job_number'&&S.req){if(jobParts(el.value).length||$('rq-job_rule'))renderDlg();return}
+  if(el.dataset.req==='job_number'&&S.req){const r=S.req,had=!!r.linkedNo;if(el.value.trim()!==(r.linkedNo||''))unlink(r);if(had||jobParts(el.value).length||$('rq-job_rule'))renderDlg();fillFromNumber(el.value);return}
   if(el.dataset.jobrule){const jn=el.dataset.jobrule;if(await setJobRule(jn,el.value)){toast(el.value==='all'?`Job #${jn}: book only when all parts are in.`:el.value==='any'?`Job #${jn}: OK to go out with one part.`:`Job #${jn}: not decided.`);await load()}return}
   if(el.dataset.req==='vendor'&&S.req){S.req.vendor=el.value;renderDlg();return}
   /* Stock check: before a part goes to ordering, see whether one is already on a shelf or truck. */
@@ -422,7 +456,7 @@ document.addEventListener('change',async e=>{const el=e.target;
   if(el.dataset.vendor){const k=el.dataset.k,val=k==='return_days'?(el.value===''?null:Math.max(0,parseInt(el.value,10)||0)):(el.value.trim()||null);
     const {error}=await SB.from('vendors').update({[k]:val}).eq('id',el.dataset.vendor);
     if(error)toast(error.message,true);else{const v=S.vendors.find(x=>x.id===el.dataset.vendor);if(v)v[k]=val;toast('Saved.')}}});
-document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='rq-hq'){e.preventDefault();A.hsearch()}});
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='rq-hq'){e.preventDefault();A.hsearch()}if(e.key==='Enter'&&e.target.id==='rq-jq'){e.preventDefault();A.jsearch()}});
 document.addEventListener('submit',async e=>{if(e.target.id!=='login')return;e.preventDefault();
   const msg=$('lgMsg');msg.textContent='Signing in…';
   const {data,error}=await Auth.signIn($('lgEmail').value,$('lgPass').value);
