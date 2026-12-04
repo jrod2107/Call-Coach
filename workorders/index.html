@@ -165,7 +165,7 @@ async function load(){
   S.loading=false;
   const me=await SB.from('work_order_mail').select('subject,received_at').eq('outcome','error').gte('attempts',3).gte('created_at',new Date(Date.now()-7*864e5).toISOString()).order('received_at');
   S.mail.errs=me.error?[]:(me.data||[]);
-  const pr=await SB.from('work_order_source_processes').select('id,name,process').order('name');
+  const pr=await SB.from('work_order_source_processes').select('*').order('name');
   /* Jobs from the Hub's copy of Housecall Pro, to spot work orders whose job is already booked. */
   const open=(w.data||[]).filter(x=>['new','contacting'].includes(x.status)&&!x.hcp_job_number);
   if(open.length){const first=open.map(x=>x.received_on||String(x.created_at).slice(0,10)).sort()[0];
@@ -203,6 +203,13 @@ function vLogin(){return Auth.loginForm('City Appliance Work Orders')}
 function vWaiting(){return `<div class="card"><h2>Office only</h2>
   <p>You are signed in as ${esc(S.me.email||'')}. Work orders hold customer and tenant details, so only office accounts can open them.</p>
   <a class="btn" href="../home/" style="text-align:center;text-decoration:none">Back to Home</a><button data-a="signout">Sign out</button></div>`}
+/* Where the address fell on the zone map when the mail collector imported it (work_orders.zone_check). Manufacturer
+   warranty jobs are taken only inside the manufacturer warranty area; home warranty and other jobs anywhere in the Full Service Area. */
+function zonePill(w){const z=w.zone_check;if(!z||['done','cancelled'].includes(w.status))return'';
+  if(z==='outside_service_area')return pill('Outside our service area','bad');
+  if(z==='inside_service_area'&&w.source_kind==='oem')return pill('Not accepted: outside the warranty area','bad');
+  if(z==='not_found')return pill('Address not found on the zone map','warn');
+  return pill(z==='inside_warranty_area'?'Inside the warranty area':'Inside our service area','good')}
 /* A work order "may already be booked" when a job in the Hub's copy was created from 30 days before the work order
    arrived, shares a name with the contact (last name first, then first name, since jobs are often saved under a first
    name only), and is in the same zip code or city. Jobs already linked to
@@ -232,6 +239,7 @@ function stageCell(w){
   if(w.invoice_sent_on&&!w.paid_on){const d=daysSince(w.invoice_sent_on);out.push(pill(`Invoiced ${d} day${d===1?'':'s'} ago`,d>=30?'bad':'warn'))}
   if(w.paid_on)out.push(pill('Paid '+fmtDate(w.paid_on),'good'));
   if(w.portal_note&&!w.portal_updated&&['booked','done'].includes(w.status))out.push(pill('Their portal needs updating','warn'));
+  const z=zonePill(w);if(z)out.push(z);
   return out.join(' ');
 }
 /* Drafts are work orders the mail collector (work-order-collect) read from the office mailbox. A person confirms each one. */
@@ -343,7 +351,8 @@ function existingJobSearch(w){const h=S.hj;
 /* The approval process for the company on a work order (work_order_source_processes). A row applies when the company
    name contains the row's name. Office sees it; an admin can add or change it here. */
 function procFor(name){const n=String(name||'').toLowerCase();if(!n)return null;
-  return S.procs.filter(p=>n.includes(String(p.name).toLowerCase())).sort((a,b)=>b.name.length-a.name.length)[0]||null}
+  const hit=p=>[p.name,...(p.other_names||[])].map(x=>String(x||'').toLowerCase()).filter(x=>x.length>=2&&n.includes(x)).sort((a,b)=>b.length-a.length)[0]||'';
+  return S.procs.filter(p=>p.process&&hit(p)).sort((a,b)=>hit(b).length-hit(a).length)[0]||null}
 function procBox(name){const p=procFor(name),ed=S.procEdit,admin=S.me.role==='admin';
   if(ed)return `<div class="notice info"><b>Approval process</b>
     <div class="fields" style="margin-top:6px"><label class="fld"><span>Applies to companies whose name contains</span><input id="procName" value="${esc(ed.name)}"></label>
@@ -375,7 +384,7 @@ function dWo(){
   if(!w)return `<div class="dhead"><h2>New work order</h2><span class="grow"></span><button class="ghost small" data-a="close">Close</button></div>
    <div class="dbody">${importPanel()}${basics(true)}</div>
    <div class="dfoot"><button data-a="close">Cancel</button><button class="primary" data-a="create">${S.busy?'Saving…':'Save work order'}</button></div>`;
-  if(w.status==='draft')return `<div class="dhead"><h2 class="mono">${esc(w.ref)}</h2><span>${esc(w.source_name)}</span>${pill('Needs review','warn')}<span class="grow"></span><button class="ghost small" data-a="close">Close</button></div>
+  if(w.status==='draft')return `<div class="dhead"><h2 class="mono">${esc(w.ref)}</h2><span>${esc(w.source_name)}</span>${pill('Needs review','warn')} ${zonePill(w)}<span class="grow"></span><button class="ghost small" data-a="close">Close</button></div>
   <div class="dbody">
    <div class="notice info">This arrived by email and was filled in automatically. Compare it with the original below, fix anything that is wrong or missing, then confirm it. Once confirmed it is a lead under To book.</div>
    ${procBox(w.source_name)}
