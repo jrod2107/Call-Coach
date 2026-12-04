@@ -37,6 +37,16 @@ input{padding:9px;width:100%}
 .pill{background:var(--sunk);color:var(--muted)}
 .pill.warn{background:var(--warn-bg);color:var(--warn)} .pill.info{background:var(--info-bg);color:var(--info)}
 .pill.bad{background:var(--bad-bg);color:var(--bad)}
+.pill.good{background:var(--good-bg);color:var(--good)}
+.mark{font-size:13px}
+.mark .who{color:var(--muted)}
+.marks{display:flex;flex-wrap:wrap;gap:6px;flex-basis:100%}
+.marks button{font-size:13px}
+.kind{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.mform{flex-basis:100%;display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;background:var(--sunk);border-radius:var(--r);padding:10px 12px}
+.mform .fld{flex:1 1 220px}
+.mform .fld.date{flex:0 0 170px}
+.sec.top-sec>header h2{font-size:16px}
 .card{max-width:380px;margin:9vh auto;background:var(--surface);border:1px solid var(--line);padding:22px;display:flex;flex-direction:column;gap:12px}
 .fld{display:flex;flex-direction:column;gap:3px}
 .fld>span{font-size:12px;color:var(--muted)}
@@ -56,9 +66,13 @@ input{padding:9px;width:100%}
 <script src="../auth.js"></script>
 <script>
 /* To book: the office's list of people waiting on us for a date.
-   It only reads. Three sources, all already limited to office accounts by row-level security:
+   Three sources, all already limited to office accounts by row-level security:
      work orders not yet booked, parts that have arrived for a job, and calls saved without a booking.
-   Nothing is kept on the device, and nothing is written from this page. */
+   The office can mark any item "Confirmed ready to book", "On hold until" a date, or "Tried, no answer".
+   Marks are kept in booking_marks (office only, 6-digit code). Two sections at the top come from them:
+     Follow up today: tried before today with no answer, or a hold date that has come.
+     Confirmed ready to book.
+   Nothing is kept on the device. booking_marks is the only table this page writes to. */
 const CFG=window.COACH_CONFIG||{};
 const SB=Auth.client();
 const $=id=>document.getElementById(id);
@@ -75,7 +89,24 @@ const tel=s=>{const d=digits(s);return d.length===10?'tel:+1'+d:''};
 const cut=(s,n)=>{s=String(s||'').replace(/\s+/g,' ').trim();return s.length>n?s.slice(0,n-1)+'…':s};
 const pill=(l,t)=>`<span class="pill ${t||''}">${esc(l)}</span>`;
 const waited=(n,verb)=>n==null?'':`<span class="wait ${n>=3?'long':''}">${verb} ${n===0?'today':n===1?'1 day ago':n+' days ago'}</span>`;
-const S={session:null,me:null,wos:[],jobs:[],leads:[],loading:false,loaded:false,err:''};
+const TZ='America/Chicago';
+const ctDay=iso=>new Date(iso).toLocaleDateString('en-CA',{timeZone:TZ});
+const ctToday=()=>new Date().toLocaleDateString('en-CA',{timeZone:TZ});
+const ctWhen=iso=>{const d=ctDay(iso),t=ctToday();
+  if(d===t)return 'today';
+  const n=Math.round((new Date(t+'T12:00:00')-new Date(d+'T12:00:00'))/864e5);
+  if(n===1)return 'yesterday';
+  return new Date(iso).toLocaleDateString('en-US',{timeZone:TZ,weekday:'short',month:'short',day:'numeric'});};
+const S={session:null,me:null,wos:[],jobs:[],leads:[],marks:new Map(),open:null,saving:false,loading:false,loaded:false,err:''};
+const mkey=(kind,key)=>kind+':'+key;
+const markOf=it=>S.marks.get(mkey(it.kind,it.key));
+/* A mark brings an item to the top: "no answer" from an earlier day, or a hold whose date has come. */
+const isDue=m=>!!m&&((m.state==='no_answer'&&ctDay(m.set_at)<ctToday())||(m.state==='hold'&&m.hold_until&&m.hold_until<=ctToday()));
+async function loadMarks(){
+  const r=await SB.from('booking_marks').select('kind,item_key,state,hold_until,note,tries,set_by_name,set_at').neq('state','cleared').limit(2000);
+  S.marks=new Map((r.data||[]).map(m=>[mkey(m.kind,m.item_key),m]));
+  return r.error?r.error.message:'';
+}
 const allowed=()=>!!S.me&&['csr','admin'].includes(S.me.role);
 
 async function whoami(){
@@ -87,19 +118,20 @@ const ready=()=>allowed()&&S.aal==='aal2';
 async function load(){
   S.loading=true;render();
   const since=new Date(Date.now()-LEAD_DAYS*864e5).toISOString();
-  const [w,p,i]=await Promise.all([
+  const [w,p,i,mErr]=await Promise.all([
     SB.from('work_orders').select('id,ref,source_name,contact_name,contact_phone,city,appliance,issue,status,approval,received_on,created_at').in('status',['new','contacting']).order('created_at').limit(500),
     SB.from('parts').select('id,job_number,customer_name,appliance,part_number,description,qty,received_on,return_by,updated_at').eq('status','received').limit(1000),
-    SB.from('intakes').select('id,created_at,csr,outcome,customer,units,note').gte('created_at',since).order('created_at').limit(1000)
+    SB.from('intakes').select('id,created_at,csr,outcome,customer,units,note').gte('created_at',since).order('created_at').limit(1000),
+    loadMarks()
   ]);
   S.loading=false;S.loaded=true;
-  const bad=[w,p,i].find(r=>r.error);S.err=bad?bad.error.message:'';
-  S.wos=w.data||[];
+  const bad=[w,p,i].find(r=>r.error);S.err=bad?'loading the list ('+bad.error.message+')':mErr?'the booking marks ('+mErr+')':'';
+  S.wos=(w.data||[]).map(x=>Object.assign(x,{kind:'wo',key:String(x.id)}));
   /* One line per job: every part that is in for it, oldest arrival first. */
   const by=new Map();
   for(const x of p.data||[]){
     const nm=(x.customer_name||'').trim().toLowerCase(),k=(x.job_number||'').trim()||(nm?'name:'+nm:'part:'+x.id);
-    const j=by.get(k)||{job_number:(x.job_number||'').trim(),customer_name:x.customer_name||'',appliance:x.appliance||'',parts:[],since:null,return_by:null};
+    const j=by.get(k)||{kind:'job',key:k,job_number:(x.job_number||'').trim(),customer_name:x.customer_name||'',appliance:x.appliance||'',parts:[],since:null,return_by:null};
     j.parts.push(x);
     const got=x.received_on||day(x.updated_at);
     if(got&&(!j.since||got<j.since))j.since=got;
@@ -112,53 +144,89 @@ async function load(){
   S.leads=all.filter(x=>x.outcome!=='job').filter(x=>{
     const ph=digits(x.customer&&x.customer.phone);
     return !(ph&&booked.some(b=>b.created_at>x.created_at&&digits(b.customer&&b.customer.phone)===ph));
-  });
+  }).map(x=>Object.assign(x,{kind:'lead',key:String(x.id)}));
   render();jump();
 }
 function jump(){const el=location.hash&&document.getElementById(location.hash.slice(1));if(el)el.scrollIntoView()}
 
-function vWo(w){
+const KINDS={wo:'Work order',job:'Parts in',lead:'Call'};
+function vMark(m){
+  if(!m)return '';
+  const by=m.set_by_name?esc(m.set_by_name.split(/[ @]/)[0]):'Someone';
+  const note=m.note?` <span>“${esc(m.note)}”</span>`:'';
+  if(m.state==='confirmed')return `<div class="mark">${pill('Confirmed ready to book','good')} <span class="who">by ${by}, ${ctWhen(m.set_at)}</span>${note}</div>`;
+  if(m.state==='hold'){const due=isDue(m);
+    return `<div class="mark">${pill(due?'Hold ended '+fmtDate(m.hold_until):'On hold until '+fmtDate(m.hold_until),due?'bad':'warn')}${note} <span class="who">set by ${by}</span>${due?' <b>Call them today.</b>':''}</div>`}
+  if(m.state==='no_answer'){const due=isDue(m);
+    return `<div class="mark">${pill(due?'Still needs to be booked':'No answer yet',due?'bad':'info')} <span class="who">${by} tried ${ctWhen(m.set_at)}, no answer${m.tries>1?' ('+m.tries+' tries)':''}.</span>${note}${due?' <b>Try again today.</b>':''}</div>`}
+  return '';
+}
+function vMarkActs(it){
+  const id=mkey(it.kind,it.key),m=markOf(it),o=S.open&&S.open.id===id?S.open:null;
+  const b=(st,l)=>`<button data-a="mark" data-id="${esc(id)}" data-st="${st}"${o&&o.st===st?' aria-pressed="true"':''}>${l}</button>`;
+  let h=`<div class="marks">${b('confirmed','Confirmed ready to book')}${b('hold','On hold…')}${b('no_answer','Tried, no answer')}
+    ${m?`<button data-a="clear" data-id="${esc(id)}">Take off mark</button>`:''}</div>`;
+  if(o){
+    const tmr=new Date(new Date(ctToday()+'T12:00:00').getTime()+864e5).toLocaleDateString('en-CA');
+    h+=`<form class="mform" data-id="${esc(id)}" data-st="${o.st}">
+      ${o.st==='hold'?`<label class="fld date"><span>Hold until</span><input type="date" name="until" min="${tmr}" required value="${esc(m&&m.hold_until||'')}"></label>`:''}
+      <label class="fld"><span>Note (optional)</span><input name="note" maxlength="300" value="${esc(m&&m.state===o.st&&m.note||'')}"></label>
+      <button class="btn primary" type="submit"${S.saving?' disabled':''}>${S.saving?'Saving…':o.st==='confirmed'?'Mark confirmed ready to book':o.st==='hold'?'Put on hold':'Save: tried, no answer'}</button>
+      <button type="button" data-a="cancel">Cancel</button></form>`;
+  }
+  return h;
+}
+const kindTag=(it,top)=>top?`<span class="kind">${KINDS[it.kind]}</span>`:'';
+function vWo(w,top){
   const t=tel(w.contact_phone),n=daysSinceDate(w.received_on||w.created_at);
-  return `<div class="item"><div class="main">
+  return `<div class="item"><div class="main">${kindTag(w,top)}
     <div class="name">${esc(w.contact_name||'No contact name')} ${pill(w.status==='new'?'Not contacted yet':'Trying to reach them',w.status==='new'?'warn':'info')}
       ${w.approval==='needed'?pill('Approval needed','bad'):w.approval==='requested'?pill('Approval requested','warn'):''}</div>
     <div>${esc([w.source_name,w.ref?'#'+w.ref:''].filter(Boolean).join(' '))}${w.city?' · '+esc(w.city):''}</div>
     <div class="muted">${esc([w.appliance,cut(w.issue,140)].filter(Boolean).join(': '))}</div>
-    ${waited(n,'Received')}</div>
+    ${waited(n,'Received')}${vMark(markOf(w))}</div>
    <div class="acts">${t?`<a class="btn" href="${t}">Call ${esc(w.contact_phone)}</a>`:''}
     <a class="btn primary" href="../intake/?wo=${encodeURIComponent(w.id)}">Start intake</a>
-    <a class="btn" href="../workorders/">Work orders</a></div></div>`}
-function vJob(j){
+    <a class="btn" href="../workorders/">Work orders</a></div>${vMarkActs(w)}</div>`}
+function vJob(j,top){
   const n=daysSinceDate(j.since),r=j.return_by?daysUntil(j.return_by):null;
-  return `<div class="item"><div class="main">
+  return `<div class="item"><div class="main">${kindTag(j,top)}
     <div class="name">${esc(j.customer_name||'No customer name')}${j.job_number?` <span class="mono">Job ${esc(j.job_number)}</span>`:''}
       ${r!=null&&r<=7?pill(r<0?'Return window has closed':r===0?'Return window closes today':'Return window closes in '+r+(r===1?' day':' days'),r<=2?'bad':'warn'):''}</div>
     ${j.appliance?`<div>${esc(j.appliance)}</div>`:''}
     <div class="muted">${j.parts.map(x=>esc((x.qty>1?x.qty+' × ':'')+[x.part_number,cut(x.description,60)].filter(Boolean).join(' '))).join('; ')}</div>
-    ${waited(n,'Arrived')}</div>
+    ${waited(n,'Arrived')}${vMark(markOf(j))}</div>
    <div class="acts">${j.job_number?`<a class="btn primary" href="../jobs/#find=${encodeURIComponent(j.job_number)}">Find the job</a>`:''}
-    <a class="btn" href="../parts/">Parts desk</a></div></div>`}
-function vLead(x){
+    <a class="btn" href="../parts/">Parts desk</a></div>${vMarkActs(j)}</div>`}
+function vLead(x,top){
   const c=x.customer||{},t=tel(c.phone),name=[c.first,c.last].filter(Boolean).join(' '),n=daysSince(x.created_at);
   const apps=Array.isArray(x.units)?x.units.map(u=>u&&u.app).filter(Boolean).join(', '):'';
-  return `<div class="item"><div class="main">
+  return `<div class="item"><div class="main">${kindTag(x,top)}
     <div class="name">${esc(name||'No name taken')} ${pill(x.outcome==='incomplete'?'Call not finished':'Lead, not booked',x.outcome==='incomplete'?'warn':'info')}</div>
     <div>${esc([apps,c.cityTxt].filter(Boolean).join(' · '))}</div>
     ${x.note?`<div class="muted">${esc(cut(x.note,160))}</div>`:''}
-    ${waited(n,'Called')}${x.csr?` <span class="muted wait">taken by ${esc(x.csr)}</span>`:''}</div>
+    ${waited(n,'Called')}${x.csr?` <span class="muted wait">taken by ${esc(x.csr)}</span>`:''}${vMark(markOf(x))}</div>
    <div class="acts">${t?`<a class="btn" href="${t}">Call ${esc(c.phone)}</a>`:''}
-    <a class="btn primary" href="../intake/">New intake</a></div></div>`}
-const sec=(id,title,help,rows,empty)=>`<section class="sec" id="${id}"><header><h2>${title}</h2><span class="muted">${rows.length}</span><p class="muted">${help}</p></header>
+    <a class="btn primary" href="../intake/">New intake</a></div>${vMarkActs(x)}</div>`}
+const sec=(id,title,help,rows,empty,cls)=>`<section class="sec ${cls||''}" id="${id}"><header><h2>${title}</h2><span class="muted">${rows.length}</span><p class="muted">${help}</p></header>
   <div class="panel">${rows.length?rows.join(''):`<div class="empty">${S.loaded?empty:'Loading…'}</div>`}</div></section>`;
 function vPage(){
+  const V={wo:vWo,job:vJob,lead:vLead};
+  const all=[...S.wos,...S.jobs,...S.leads];
+  const due=all.filter(it=>isDue(markOf(it))).sort((a,b)=>String(markOf(a).set_at).localeCompare(String(markOf(b).set_at)));
+  const conf=all.filter(it=>{const m=markOf(it);return m&&m.state==='confirmed'}).sort((a,b)=>String(markOf(a).set_at).localeCompare(String(markOf(b).set_at)));
+  const atTop=it=>{const m=markOf(it);return !!m&&(m.state==='confirmed'||isDue(m))};
+  const wos=S.wos.filter(x=>!atTop(x)),jobs=S.jobs.filter(x=>!atTop(x)),leads=S.leads.filter(x=>!atTop(x));
   return `<header class="top"><h1>To book</h1><span class="muted">Longest wait first</span><span class="grow"></span>
     <button data-a="refresh">${S.loading?'Loading…':'Refresh'}</button></header>
   <div class="wrap">
-   ${S.err?`<div class="notice">Some of this list could not be loaded: ${esc(S.err)}</div>`:''}
-   <nav class="jump" aria-label="Sections"><a href="#wo"><b>${S.wos.length}</b>Work orders</a><a href="#parts"><b>${S.jobs.length}</b>Parts in</a><a href="#calls"><b>${S.leads.length}</b>Calls to follow up</a></nav>
-   ${sec('wo','Work orders to contact and book','From warranty companies and property managers. Book each one through the intake guide.',S.wos.map(vWo),'Every work order has been booked.')}
-   ${sec('parts','Parts in, visit to schedule','Parts marked received and not yet installed. Check the job first: the return visit may already be on the schedule.',S.jobs.map(vJob),'No parts are sitting here waiting for a visit.')}
-   ${sec('calls','Calls to follow up',`Calls from the last ${LEAD_DAYS} days saved without a booking. One drops off when a later call from the same number is booked.`,S.leads.map(vLead),'No open leads.')}
+   ${S.err?`<div class="notice">Something went wrong with ${esc(S.err)}. Press Refresh and try again.</div>`:''}
+   <nav class="jump" aria-label="Sections"><a href="#followup"><b>${due.length}</b>Follow up today</a><a href="#confirmed"><b>${conf.length}</b>Confirmed ready</a><a href="#wo"><b>${wos.length}</b>Work orders</a><a href="#parts"><b>${jobs.length}</b>Parts in</a><a href="#calls"><b>${leads.length}</b>Calls to follow up</a></nav>
+   ${sec('followup','Follow up today','Someone tried these and did not reach the customer, or their hold date has come. They still need to be booked. Call again, then mark what happened.',due.map(it=>V[it.kind](it,true)),'Nothing to follow up today.','top-sec')}
+   ${sec('confirmed','Confirmed ready to book','Checked with the technician and the customer. Book these now.',conf.map(it=>V[it.kind](it,true)),'Nothing confirmed yet. Use "Confirmed ready to book" on an item below once you have checked it.','top-sec')}
+   ${sec('wo','Work orders to contact and book','From warranty companies and property managers. Book each one through the intake guide.',wos.map(x=>vWo(x)),'Every work order has been booked.')}
+   ${sec('parts','Parts in, visit to schedule','Parts marked received and not yet installed. Check the job first: the return visit may already be on the schedule.',jobs.map(x=>vJob(x)),'No parts are sitting here waiting for a visit.')}
+   ${sec('calls','Calls to follow up',`Calls from the last ${LEAD_DAYS} days saved without a booking. One drops off when a later call from the same number is booked.`,leads.map(x=>vLead(x)),'No open leads.')}
   </div>`;
 }
 function vLogin(){return Auth.loginForm('City Appliance')}
@@ -173,8 +241,25 @@ function render(){
 
 document.addEventListener('click',async e=>{const el=e.target.closest('[data-a]');if(!el)return;
   if(el.dataset.a==='refresh')load();
+  if(el.dataset.a==='mark'){const id=el.dataset.id,st=el.dataset.st;
+    S.open=S.open&&S.open.id===id&&S.open.st===st?null:{id,st};render();
+    const f=document.querySelector('form.mform input');if(f)f.focus()}
+  if(el.dataset.a==='cancel'){S.open=null;render()}
+  if(el.dataset.a==='clear'){const [kind,...rest]=el.dataset.id.split(':');await saveMark(kind,rest.join(':'),'cleared',null,null)}
   if(el.dataset.a==='signout'){await Auth.signOut()}});
-document.addEventListener('submit',async e=>{if(e.target.id!=='login')return;e.preventDefault();
+async function saveMark(kind,item_key,state,hold_until,note){
+  if(S.saving)return;S.saving=true;render();
+  const {error}=await SB.from('booking_marks').upsert({kind,item_key,state,hold_until,note},{onConflict:'kind,item_key'});
+  S.saving=false;
+  if(error){S.err='the mark was not saved ('+error.message+')';render();return}
+  S.open=null;const e2=await loadMarks();S.err=e2?'the booking marks ('+e2+')':'';render();
+}
+document.addEventListener('submit',async e=>{
+  if(e.target.classList.contains('mform')){e.preventDefault();const f=e.target,[kind,...rest]=f.dataset.id.split(':');
+    const until=f.until?f.until.value:null,note=f.note.value.trim()||null;
+    if(f.dataset.st==='hold'&&!until){f.until.focus();return}
+    await saveMark(kind,rest.join(':'),f.dataset.st,f.dataset.st==='hold'?until:null,note);return}
+  if(e.target.id!=='login')return;e.preventDefault();
   const msg=$('lgMsg');msg.textContent='Signing in…';
   const {data,error}=await Auth.signIn($('lgEmail').value,$('lgPass').value);
   if(error){msg.textContent=error.message;return}
