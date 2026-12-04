@@ -4,7 +4,12 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 // Runs every 10 minutes from the database scheduler (see the *work_order_mail_collector migration). An admin can also
 // run it from the Work orders page ("Check the mailbox now").
 //
-// What it does with each new email from a known sender (collector_config "senders"):
+// Known senders: collector_config "senders" (property manager platforms) plus the sender domains of every company on
+// the Settings company list (work_order_source_processes) that has auto-import on. A company with auto-import off is
+// never opened, even if its domain is also on the general list.
+// Each new work order is matched to a company by its name or other names, takes that company's name and type, and is
+// checked against the zone map (see zoneCheck). A company with auto-import off never becomes a draft.
+// What it does with each new email from a known sender:
 //   a new work order            -> draft work order, with the PDF attached        (work_order_mail outcome "draft")
 //   one we already have         -> a note on the existing work order              ("duplicate")
 //   a follow-up or status email -> a note on the work order it names, if we have it ("update"), otherwise "ignored"
@@ -95,10 +100,69 @@ async function findWorkOrder(ref: string, name: string, domain: string): Promise
   if (prior.length) return rows.find((w) => w.id === prior[0].work_order_id) ?? null;
   return !name && rows.length === 1 ? rows[0] : null;
 }
+// ---------- Companies (Settings: companies that send work orders) ----------
+type Company = { name: string; kind: string; other_names: string[]; senders: string[]; auto_import: boolean };
+async function companies(): Promise<Company[]> {
+  // Before the company columns exist this select fails; the collector then works as it did before.
+  try { return (await db("work_order_source_processes?select=name,kind,other_names,senders,auto_import")) as unknown as Company[]; }
+  catch { return []; }
+}
+const domainOf = (addr: string) => (addr.split("@")[1] || "").toLowerCase();
+const fromDomain = (d: string, list: string[]) => !!d && list.some((s) => d === s || d.endsWith("." + s));
+const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// The company an email is from: by name or other name in what the reader found and in the subject (longest name
+// wins), otherwise by sending domain when only one company uses it.
+function companyFor(list: Company[], sourceName: string, subject: string, from: string): Company | null {
+  const hay = ` ${sourceName} ${subject} `.toLowerCase();
+  const named = list.flatMap((c) => [c.name, ...(c.other_names || [])].map((n) => ({ c, n: String(n || "").trim().toLowerCase() })))
+    .filter((x) => x.n.length >= 3 && new RegExp(`(^|[^a-z0-9])${escRe(x.n)}([^a-z0-9]|$)`).test(hay))
+    .sort((a, b) => b.n.length - a.n.length)[0];
+  if (named) return named.c;
+  const d = domainOf(from), by = list.filter((c) => fromDomain(d, c.senders || []));
+  return by.length === 1 ? by[0] : null;
+}
+
+// ---------- Zone check ----------
+// Where the address falls on the zone map. Only the street, city, state and zip are sent to the US Census Bureau's
+// free address lookup (the same one the Job pricing page uses): never a name or phone. Nothing is logged.
+const SERVICE_AREA = "Full Service Area", WARRANTY_AREA = "Manufacturer warranty area";
+function inside(pt: [number, number], poly: unknown): boolean {
+  const ring = (Array.isArray(poly) ? poly : []) as number[][];
+  let c = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i] || [], [xj, yj] = ring[j] || [];
+    if (![xi, yi, xj, yj].every((v) => typeof v === "number")) continue;
+    if ((yi > pt[1]) !== (yj > pt[1]) && pt[0] < ((xj - xi) * (pt[1] - yi)) / (yj - yi) + xi) c = !c;
+  }
+  return c;
+}
+async function zoneCheck(street: string | null, city: string | null, zip: string | null): Promise<string | null> {
+  if (!street || !(city || zip)) return null;
+  const zones = await db(`service_zones?name=in.(${enc(`"${SERVICE_AREA}","${WARRANTY_AREA}"`)})&select=name,boundary`).catch(() => [] as Row[]);
+  const area = zones.find((z) => z.name === SERVICE_AREA), warranty = zones.find((z) => z.name === WARRANTY_AREA);
+  if (!area || !warranty) return null;
+  const q = new URLSearchParams({ address: [street, city, "TX", zip].filter(Boolean).join(", "), benchmark: "Public_AR_Current", format: "json" });
+  try {
+    const r = await fetch(`https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?${q}`, { signal: AbortSignal.timeout(12000) });
+    if (!r.ok) return null;
+    const m = ((await r.json()) as Row)?.result as Row;
+    const hit = ((m?.addressMatches as Row[]) || [])[0] as Row | undefined;
+    const co = hit?.coordinates as Row | undefined, pt: [number, number] = [Number(co?.x), Number(co?.y)];
+    if (!hit || !isFinite(pt[0]) || !isFinite(pt[1])) return "not_found";
+    return inside(pt, warranty.boundary) ? "inside_warranty_area" : inside(pt, area.boundary) ? "inside_service_area" : "outside_service_area";
+  } catch { return null; }
+}
+function zoneNote(z: string | null, kind: string): string {
+  if (z === "not_found") return "Zone check: the address could not be found on the map. Check the area by hand.";
+  if (z === "outside_service_area") return "Zone check: outside our service area.";
+  if (z === "inside_service_area" && kind === "oem") return "Zone check: outside the manufacturer warranty area. Manufacturer warranty jobs are only taken inside it.";
+  return "";
+}
+
 const addNote = (id: unknown, note: string) =>
   db("work_order_events", { method: "POST", body: JSON.stringify({ work_order_id: id, kind: "note", note: note.slice(0, 600), by_name: WHO }) });
 
-async function ingest(m: Mail, token: string): Promise<Outcome> {
+async function ingest(m: Mail, token: string, list: Company[]): Promise<Outcome> {
   const text = stripLinks(m.text).slice(0, 55_000);
   const readable = m.files.filter((f) => READABLE.includes(f.media_type)).slice(0, 3);
   const r = await fetch(`${SB_URL}/functions/v1/work-order-read`, {
@@ -121,7 +185,8 @@ async function ingest(m: Mail, token: string): Promise<Outcome> {
     return { outcome: "update", detail: summary, work_order_id: String(w.id), ref: String(w.ref) };
   }
 
-  const name = clean(d.source_name, 120) || sender || "Unknown sender";
+  const co = companyFor(list, clean(d.source_name, 120), m.subject, m.from);
+  const name = co?.name || clean(d.source_name, 120) || sender || "Unknown sender";
   const existing = ref ? await findWorkOrder(ref, name, domain) : null;
   if (existing) {
     // The same work order sent to several inboxes at once is one arrival, not a repeat: no note for those.
@@ -133,6 +198,8 @@ async function ingest(m: Mail, token: string): Promise<Outcome> {
     return { outcome: "duplicate", work_order_id: String(existing.id), ref: String(existing.ref) };
   }
 
+  if (co && !co.auto_import) return { outcome: "ignored", detail: `Auto-import is off for ${co.name}. Nothing was imported.` };
+
   const contacts = (Array.isArray(d.contacts) ? d.contacts : []) as Row[];
   const c1 = contacts[0] || {}, c2 = contacts[1] || {};
   const unsure = (Array.isArray(d.unsure) ? d.unsure : []).map((x) => clean(x, 40)).filter(Boolean);
@@ -143,7 +210,10 @@ async function ingest(m: Mail, token: string): Promise<Outcome> {
     unsure.length ? "The reader was not sure about: " + unsure.join(", ") + "." : "",
   ].filter(Boolean).join("\n");
   const nte = d.nte === null || d.nte === "" || d.nte === undefined ? null : Number(d.nte);
-  const kind = ["property_manager", "warranty", "oem", "other"].includes(String(d.source_kind)) ? String(d.source_kind) : "property_manager";
+  const KINDS = ["property_manager", "warranty", "oem", "other"];
+  const kind = co && KINDS.includes(co.kind) ? co.kind : KINDS.includes(String(d.source_kind)) ? String(d.source_kind) : "property_manager";
+  const zone = await zoneCheck(orNull(d.street, 160), orNull(d.city, 80), orNull(d.zip, 12));
+  const zn = zoneNote(zone, kind);
   const portal = clean(d.portal, 60);
   const receivedOn = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(new Date(m.receivedAt));
 
@@ -157,7 +227,8 @@ async function ingest(m: Mail, token: string): Promise<Outcome> {
       street: orNull(d.street, 160), unit: orNull(d.unit, 40), city: orNull(d.city, 80), zip: orNull(d.zip, 12),
       appliance: orNull(d.appliance, 120), issue: orNull(d.issue, 4000),
       original_text: [m.subject ? "Subject: " + stripLinks(m.subject) : "", text].filter(Boolean).join("\n\n").slice(0, 20_000) || null,
-      nte: nte !== null && isFinite(nte) && nte >= 0 ? nte : null, notes: notes || null, created_by_name: WHO,
+      nte: nte !== null && isFinite(nte) && nte >= 0 ? nte : null, notes: [zn, notes].filter(Boolean).join("\n") || null, created_by_name: WHO,
+      ...(zone ? { zone_check: zone } : {}),
     }),
   });
 
@@ -181,11 +252,11 @@ async function ingest(m: Mail, token: string): Promise<Outcome> {
 }
 
 // Reads one email, with retries counted in work_order_mail. Returns false when the run should stop and try again later.
-async function handle(m: Mail, token: string, tally: Record<string, number>): Promise<boolean> {
+async function handle(m: Mail, token: string, tally: Record<string, number>, list: Company[]): Promise<boolean> {
   const prior = await db(`work_order_mail?message_id=eq.${enc(m.messageId)}&select=attempts`);
   const attempts = (prior.length ? Number(prior[0].attempts) : 0) + 1;
   try {
-    const o = await ingest(m, token);
+    const o = await ingest(m, token, list);
     await logMail(m, o, attempts);
     tally[o.outcome] = (tally[o.outcome] || 0) + 1;
     return true;
@@ -226,8 +297,11 @@ Deno.serve(async (req: Request) => {
   const admin = !scheduled && (await isAdmin(req));
   if (!scheduled && !admin) return json({ error: "Not allowed." }, 401);
 
-  const senders = (cfg.senders || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
-  const known = (addr: string) => { const d = (addr.split("@")[1] || "").toLowerCase(); return !!d && senders.some((s) => d === s || d.endsWith("." + s)); };
+  const list = await companies();
+  const senders = [...(cfg.senders || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean),
+    ...list.filter((c) => c.auto_import).flatMap((c) => c.senders || [])];
+  const blocked = list.filter((c) => !c.auto_import).flatMap((c) => c.senders || []);
+  const known = (addr: string) => { const d = domainOf(addr); return fromDomain(d, senders) && !fromDomain(d, blocked); };
   const body = await req.json().catch(() => ({})) as Row;
   const tally: Record<string, number> = {};
 
@@ -238,7 +312,7 @@ Deno.serve(async (req: Request) => {
       subject: clean(t.subject, 400), text: String(t.text || ""), receivedAt: new Date().toISOString(),
       files: (Array.isArray(t.files) ? t.files : []).map((f: Row) => ({ name: clean(f.name, 160) || "attachment.pdf", media_type: clean(f.media_type, 80), data: String(f.data || "") })) };
     if (!known(m.from)) return json({ test: true, skipped: "That sender is not on the list of work-order senders." });
-    await handle(m, cfg.token, tally);
+    await handle(m, cfg.token, tally, list);
     return json({ test: true, tally });
   }
 
@@ -280,7 +354,7 @@ Deno.serve(async (req: Request) => {
             }
             read++;
             const ok = await handle({ messageId: mid, mailbox: box, from, fromName: clean(((g.from as Row)?.emailAddress as Row)?.name, 120),
-              subject: clean(full.subject, 400), text: String((full.body as Row)?.content || ""), receivedAt: String(full.receivedDateTime || g.receivedDateTime), files }, cfg.token, tally);
+              subject: clean(full.subject, 400), text: String((full.body as Row)?.content || ""), receivedAt: String(full.receivedDateTime || g.receivedDateTime), files }, cfg.token, tally, list);
             if (!ok) { stopped = true; more = true; break; }
           }
         }
