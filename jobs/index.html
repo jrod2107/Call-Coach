@@ -196,6 +196,8 @@ async function find(){
   const {data,error}=await SB.from('jobs').select('*').is('deleted_at',null).or(`job_number.ilike.%${safe}%,customer_name.ilike.%${safe}%,city.ilike.%${safe}%`).order('scheduled_start',{ascending:false,nullsFirst:false}).limit(60);
   S.busy='';if(error){toast(error.message,true);return}
   S.found=data||[];render();
+  if(S.openNum){const n=S.openNum;S.openNum='';const j=S.found.find(x=>String(x.job_number)===n);
+    if(j)openJob(j.id);else toast('Job #'+n+' is not in the Hub yet. New jobs show up within about 10 minutes.',true)}
 }
 const job=id=>S.jobs.find(j=>j.id===id)||S.stale.find(j=>j.id===id)||(S.found||[]).find(j=>j.id===id);
 async function openJob(id){
@@ -388,7 +390,10 @@ async function start(){
   if(allowed()&&S.aal==='aal2')load();
 }
 /* The search box in the shared top bar sends people here as #find=words. The words stay in the browser. */
-function fromHash(){const m=/^#find=(.+)/.exec(location.hash);if(!m)return false;
+/* The Work orders page links a booked job as #job=number: the job opens straight away. */
+function fromHash(){const k=/^#job=([A-Za-z0-9-]{1,20})$/.exec(location.hash);
+  if(k){S.q=k[1];S.openNum=k[1];S.tab='find';history.replaceState(null,'',location.pathname);return true}
+  const m=/^#find=(.+)/.exec(location.hash);if(!m)return false;
   try{S.q=decodeURIComponent(m[1]).slice(0,80)}catch(e){return false}
   S.tab='find';history.replaceState(null,'',location.pathname);return true}
 window.addEventListener('hashchange',()=>{if(fromHash()&&S.me&&S.aal==='aal2')find()});
