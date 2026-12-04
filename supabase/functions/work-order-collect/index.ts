@@ -125,7 +125,8 @@ function companyFor(list: Company[], sourceName: string, subject: string, from: 
 // ---------- Zone check ----------
 // Where the address falls on the zone map. Only the street, city, state and zip are sent to the US Census Bureau's
 // free address lookup (the same one the Job pricing page uses): never a name or phone. Nothing is logged.
-const SERVICE_AREA = "Full Service Area", WARRANTY_AREA = "Manufacturer warranty area";
+// The two overview outlines on the zone map, found by their kind (service_zones.kind) so a renamed map still works.
+const SERVICE_AREA = "service_area", WARRANTY_AREA = "warranty_area";
 function inside(pt: [number, number], poly: unknown): boolean {
   const ring = (Array.isArray(poly) ? poly : []) as number[][];
   let c = false;
@@ -138,8 +139,8 @@ function inside(pt: [number, number], poly: unknown): boolean {
 }
 async function zoneCheck(street: string | null, city: string | null, zip: string | null): Promise<string | null> {
   if (!street || !(city || zip)) return null;
-  const zones = await db(`service_zones?name=in.(${enc(`"${SERVICE_AREA}","${WARRANTY_AREA}"`)})&select=name,boundary`).catch(() => [] as Row[]);
-  const area = zones.find((z) => z.name === SERVICE_AREA), warranty = zones.find((z) => z.name === WARRANTY_AREA);
+  const zones = await db(`service_zones?kind=in.(${SERVICE_AREA},${WARRANTY_AREA})&select=kind,boundary`).catch(() => [] as Row[]);
+  const area = zones.find((z) => z.kind === SERVICE_AREA), warranty = zones.find((z) => z.kind === WARRANTY_AREA);
   if (!area || !warranty) return null;
   const q = new URLSearchParams({ address: [street, city, "TX", zip].filter(Boolean).join(", "), benchmark: "Public_AR_Current", format: "json" });
   try {
