@@ -72,8 +72,9 @@ button:disabled{opacity:.45;cursor:not-allowed}
 /* Settings. Two parts on one page:
    My account       every signed-in team member: their own name, usual location and password. Nothing here can
                     change a role or touch anyone else (set_my_profile only writes the caller's own row).
-   Company settings admins: team and access, email collection. Managers also edit the property manager list.
-                    Managers also see the intake lists.
+   Company settings admins: team and access, companies that send work orders (type, other names, senders, auto-import, approval process), email collection.
+                    Managers also edit each company's approval process, regular flag and contact on file (not its type or email settings).
+                    Managers and parts leads also see the intake lists.
    The page only shows what the database will let that person do; row-level security and the functions decide. */
 const CFG=window.COACH_CONFIG||{};
 const HERE=location.origin+location.pathname;
@@ -86,14 +87,15 @@ let RECOVERY_SEEN=false;
 if(SB)SB.auth.onAuthStateChange(ev=>{if(ev==='PASSWORD_RECOVERY'){RECOVERY_SEEN=true;if(typeof S!=='undefined'){S.recovery=true;if(S.me)render()}}});
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtWhen=iso=>iso?new Date(iso).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'';
-/* Manager is an Office (csr) account with profiles.manager set; Senior technician is a tech with profiles.senior. */
-const ROLES=['admin','manager','csr','senior','tech','stock','pending'];
-const ROLE_NAME={admin:'Admin',manager:'Manager',csr:'Office (takes calls)',senior:'Senior technician',tech:'Technician',stock:'Stock helper',pending:'Waiting for access'};
-const roleKey=u=>u&&u.role==='csr'&&u.manager?'manager':u&&u.role==='tech'&&u.senior?'senior':(u&&u.role);
+/* Manager is an Office (csr) account with profiles.manager set; Parts lead is an Office account with profiles.parts_lead; Senior technician is a tech with profiles.senior. */
+const ROLES=['admin','manager','partslead','csr','senior','tech','stock','pending'];
+const ROLE_NAME={admin:'Admin',manager:'Manager',partslead:'Parts lead (office)',csr:'Office (takes calls)',senior:'Senior technician',tech:'Technician',stock:'Stock helper',pending:'Waiting for access'};
+const roleKey=u=>u&&u.role==='csr'&&u.manager?'manager':u&&u.role==='csr'&&u.parts_lead?'partslead':u&&u.role==='tech'&&u.senior?'senior':(u&&u.role);
 const S={session:null,me:null,locs:[],team:[],procs:[],procEdit:null,others:[],brands:[],col:null,mail:[],loading:false,err:'',pw:{busy:false,msg:'',ok:false},acct:{busy:false},recovery:false};
 const admin=()=>!!S.me&&S.me.role==='admin';
 const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
 const mgr=()=>!!S.me&&(S.me.role==='admin'||(S.me.role==='csr'&&!!S.me.manager));
+const lead=()=>!!S.me&&(S.me.role==='admin'||(S.me.role==='csr'&&(!!S.me.manager||!!S.me.parts_lead)));
 const allowed=()=>!!S.me&&['csr','admin','tech','stock'].includes(S.me.role);
 
 let toastTimer;
@@ -108,10 +110,10 @@ async function load(){
   const none=Promise.resolve({data:[]});
   const [locs,team,procs,others,brands,col,mail]=await Promise.all([
     SB.from('stock_locations').select('id,name,kind,active').order('name'),
-    admin()?SB.from('profiles').select('id,display_name,email,role,manager,senior').order('email'):none,
-    office()?SB.from('work_order_source_processes').select('id,name,process,regular,contact_name,contact_phone,contact_email,preapproved,updated_at,updated_by_name').order('name'):none,
-    mgr()?SB.from('intake_other_issues').select('appliance,brand,issue,taken_by,created_at').gte('created_at',since).order('created_at',{ascending:false}).limit(500):none,
-    mgr()?SB.from('intake_other_brands').select('brand,appliance,created_at').gte('created_at',since).limit(1000):none,
+    admin()?SB.from('profiles').select('id,display_name,email,role,manager,senior,parts_lead').order('email'):none,
+    office()?SB.from('work_order_source_processes').select('id,name,process,kind,other_names,senders,auto_import,regular,contact_name,contact_phone,contact_email,preapproved,updated_at,updated_by_name').order('name'):none,
+    lead()?SB.from('intake_other_issues').select('appliance,brand,issue,taken_by,created_at').gte('created_at',since).order('created_at',{ascending:false}).limit(500):none,
+    lead()?SB.from('intake_other_brands').select('brand,appliance,created_at').gte('created_at',since).limit(1000):none,
     admin()?SB.rpc('collector_status'):Promise.resolve({data:null}),
     admin()?SB.from('work_order_mail').select('outcome,mailbox,created_at').gte('created_at',week).limit(1000):none]);
   S.loading=false;
@@ -173,27 +175,38 @@ function vTeam(){
      <td class="narrow">${u.id===S.me.id?'<span class="muted">Change it above</span>':`<button data-a="sendreset" data-id="${u.id}">Email a reset link</button>`}</td></tr>`).join('')}</tbody></table></div>
    <p class="muted" style="margin-top:8px">New accounts are created in the Supabase dashboard and start as "Waiting for access". Set the role here to let someone in. A reset link is emailed to that person; it brings them to this page to choose a new password. You never see their password.</p>`;
 }
+/* Companies that send work orders (work_order_source_processes). Each has a type, other names it uses, the email
+   domains its work orders come from, an auto-import switch for the mail collector, and its approval process. */
+const CO_KIND={property_manager:'Property manager',warranty:'Warranty company',oem:'Manufacturer',other:'Other'};
+const listOf=v=>String(v||'').split(',').map(x=>x.trim()).filter(Boolean);
 function vProcs(){
   if(!office())return'';
   const ed=S.procEdit;
   const who=p=>[p.contact_name,p.contact_phone,p.contact_email].filter(Boolean).map(esc).join('<br>');
-  const row=p=>ed&&ed.id===p.id?editRow():`<tr><td><b>${esc(p.name)}</b>${p.regular?'<br><span class="pill">Regular: no prepayment</span>':''}</td>
-     <td>${who(p)||'<span class="muted">None on file</span>'}${p.preapproved?`<br><span class="muted">Pre-approved: ${esc(p.preapproved)}</span>`:''}</td>
-     <td style="white-space:pre-wrap">${esc(p.process||'')}</td>
+  const row=p=>ed&&ed.id===p.id?editRow():`<tr><td><b>${esc(p.name)}</b>${p.regular?'<br><span class="pill">Regular: no prepayment</span>':''}${(p.other_names||[]).length?`<br><span class="muted">Also: ${esc(p.other_names.join(', '))}</span>`:''}${who(p)?`<br><span class="muted">${who(p)}</span>`:''}${p.preapproved?`<br><span class="muted">Pre-approved: ${esc(p.preapproved)}</span>`:''}</td>
+     <td>${esc(CO_KIND[p.kind]||'Property manager')}</td>
+     <td>${(p.senders||[]).length?esc(p.senders.join(', ')):'<span class="muted">None</span>'}<br>${p.auto_import?'<span class="ok">Auto-import on</span>':'<span class="bad">Auto-import off</span>'}</td>
+     <td style="white-space:pre-wrap">${p.process?esc(p.process):'<span class="muted">None</span>'}</td>
      <td class="narrow">${mgr()?`<button data-a="procedit" data-id="${p.id}">Edit</button>`:''}</td></tr>`;
-  const editRow=()=>`<tr><td colspan="4"><div class="box" style="max-width:none">
-     <label class="fld"><span>Company name (work orders match when their company name contains this)</span><input id="prName" value="${esc(ed.name)}" maxlength="80"></label>
-     <label class="row" style="gap:8px;align-items:center"><input type="checkbox" id="prRegular" ${ed.regular?'checked':''} style="width:auto"> <span>Regular property manager: shown as a button in the call intake, and no prepayment needed</span></label>
+  const editRow=()=>`<tr><td colspan="5"><div class="fields" style="display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">
+     <label class="fld"><span>Company name</span><input id="prName" value="${esc(ed.name)}" maxlength="80"></label>
+     ${admin()?`<label class="fld"><span>Type</span><select id="prKind">${Object.entries(CO_KIND).map(([k,l])=>`<option value="${k}" ${ed.kind===k?'selected':''}>${l}</option>`).join('')}</select></label>
+     <label class="fld"><span>Other names it uses (commas)</span><input id="prOther" value="${esc((ed.other_names||[]).join(', '))}" placeholder="e.g. AHS, American Home Shield"></label>
+     <label class="fld"><span>Its work orders come from (part after the @, commas)</span><input id="prSenders" value="${esc((ed.senders||[]).join(', '))}" spellcheck="false" autocapitalize="off" placeholder="e.g. reply.equips.com"></label>`:''}
+     <label class="row" style="grid-column:1/-1;gap:8px;align-items:flex-start;flex-wrap:nowrap"><input type="checkbox" id="prRegular" ${ed.regular?'checked':''} style="width:20px;min-width:0;flex:0 0 auto;margin-top:3px">
+      <span>Regular property manager: shown as a button in the call intake, and no prepayment needed. Its contact below fills the job note.</span></label>
      <label class="fld"><span>Contact person</span><input id="prContact" value="${esc(ed.contact_name||'')}" maxlength="80"></label>
      <label class="fld"><span>Contact phone</span><input id="prPhone" value="${esc(ed.contact_phone||'')}" maxlength="40" inputmode="tel"></label>
-     <label class="fld"><span>Contact email</span><input id="prEmail" value="${esc(ed.contact_email||'')}" maxlength="120" inputmode="email" autocapitalize="off"></label>
+     <label class="fld"><span>Contact email</span><input id="prEmail" value="${esc(ed.contact_email||'')}" maxlength="120" inputmode="email" autocapitalize="off" spellcheck="false"></label>
      <label class="fld"><span>Standing pre-approved repair amount (leave blank to ask on every call)</span><input id="prPre" value="${esc(ed.preapproved||'')}" maxlength="60"></label>
-     <label class="fld"><span>How to get approval</span><textarea id="prText">${esc(ed.process||'')}</textarea></label>
-     <div class="row"><button class="primary" data-a="procsave">Save</button><button data-a="proccancel">Cancel</button>${ed.id?`<button data-a="procdel">Remove</button>`:''}</div></div></td></tr>`;
-  return `<h3>Property managers and other senders</h3><div class="panel"><table><thead><tr><th>Company</th><th>Contact</th><th>How to get approval</th><th></th></tr></thead><tbody>
-   ${S.procs.map(row).join('')||(!ed?'<tr><td colspan="4" class="muted">None saved yet.</td></tr>':'')}${ed&&!ed.id?editRow():''}</tbody></table></div>
+     <label class="fld" style="grid-column:1/-1"><span>Who to call or what to do to get approval (leave blank if none)</span><textarea id="prText">${esc(ed.process)}</textarea></label>
+     ${admin()?`<label class="row" style="grid-column:1/-1;gap:8px;align-items:flex-start;flex-wrap:nowrap"><input type="checkbox" id="prAuto" ${ed.auto_import?'checked':''} style="width:20px;min-width:0;flex:0 0 auto;margin-top:3px">
+      <span>Import its work orders from email automatically. Turn this off for a company whose requests you usually turn down: its emails are then never opened.</span></label>`:''}</div>
+     <div class="row" style="margin-top:10px"><button class="primary" data-a="procsave">Save company</button><button data-a="proccancel">Cancel</button>${ed.id?`<button data-a="procdel">Remove</button>`:''}</div></td></tr>`;
+  return `<h3>Companies that send work orders</h3><div class="panel"><table><thead><tr><th>Company</th><th>Type</th><th>Email and auto-import</th><th>How to get approval</th><th></th></tr></thead><tbody>
+   ${S.procs.map(row).join('')||(!ed?'<tr><td colspan="5" class="muted">None saved yet.</td></tr>':'')}${ed&&!ed.id?editRow():''}</tbody></table></div>
    <div class="row" style="margin-top:8px">${mgr()&&!ed?'<button data-a="procadd">+ Add a company</button>':''}
-    <span class="muted">The approval process shows on that company's work orders and in the intake guide. For a regular, the call intake fills the contact details into the property manager note on the Housecall Pro job.${mgr()?'':' A manager changes this list.'}</span></div>`;
+    <span class="muted">A work order is matched to a company by its name or other names. When several companies send through the same service (ServicePower, for example), put that sender only on companies with auto-import on. The approval process is shown on that company's work orders, in the intake guide, and added to the Housecall Pro job as its own note. For a regular, the call intake fills its contact into the property manager note.${admin()?'':mgr()?' Only an admin changes a company\'s type or email settings.':' A manager changes this list.'}</span></div>`;
 }
 function vCollector(){
   if(!admin())return'';
@@ -211,14 +224,14 @@ function vCollector(){
    <div>${health}</div>
    <div class="muted">Last 7 days: ${tally.draft||0} new work orders, ${tally.update||0} follow-ups added as notes, ${tally.duplicate||0} repeats, ${tally.ignored||0} other emails skipped${tally.error?`, <span class="bad">${tally.error} could not be read</span>`:''}.</div>
    <label class="fld"><span>Senders it reads (the part after the @, separated by commas)</span><input id="colSenders" value="${esc(String(c.senders||'').split(',').join(', '))}" spellcheck="false" autocapitalize="off"></label>
-   <div class="muted">Only email from these senders is ever opened. Everything else in the inboxes is left alone. Add a company's own domain here if its staff email you directly.</div>
+   <div class="muted">Only email from these senders, and from the companies above that have auto-import on, is ever opened. Everything else in the inboxes is left alone. List a company's own email domain on its row above.</div>
    <div class="row"><button class="primary" data-a="savesenders">Save senders</button></div>
    <div class="fld"><span style="font-size:12px;color:var(--muted);font-weight:600">Inboxes it watches</span><div>${boxes.length?boxes.map(esc).join(', '):'None set.'}</div></div>
    <div class="note">Adding or removing an inbox has two steps: Microsoft must allow it (a command in Exchange) and it must be added here. Ask for it to be changed so both happen together.</div>
   </div>`;
 }
 function vIntakeLists(){
-  if(!mgr())return'';
+  if(!lead())return'';
   const by={};S.others.forEach(o=>{(by[o.appliance]=by[o.appliance]||[]).push(o)});
   const rows=Object.entries(by).sort((a,b)=>b[1].length-a[1].length);
   const bb={};S.brands.forEach(o=>{const k=String(o.brand).trim().toLowerCase();(bb[k]=bb[k]||{name:String(o.brand).trim(),n:0,apps:{}});bb[k].n++;if(o.appliance)bb[k].apps[o.appliance]=1});
@@ -242,7 +255,7 @@ function vSettings(){
   <div class="wrap">
    ${S.err?`<div class="notice">Some settings could not be loaded: ${esc(S.err)}</div>`:''}
    ${vAccount()}
-   ${company?`<h2 class="part">Company settings</h2><p class="muted" style="margin:4px 0 0">${admin()?'Only admins can change these, except the property manager list, which managers can also edit.':mgr()?'You can edit the property manager list. An admin changes the rest.':'You can see these. An admin changes them.'}</p>`:''}
+   ${company?`<h2 class="part">Company settings</h2><p class="muted" style="margin:4px 0 0">${admin()?'Only admins can change these, except the companies list, which managers can also edit.':mgr()?'You can edit the companies list. An admin changes the rest.':'You can see these. An admin changes them.'}</p>`:''}
    ${vTeam()}${vProcs()}${vCollector()}${vIntakeLists()}</div>`;
 }
 function vLogin(){return Auth.loginForm('City Appliance','<button type="button" data-a="forgot" style="border:0;background:none;color:var(--accent-text);padding:0;text-align:left">Forgot your password?</button>')}
@@ -282,18 +295,18 @@ const A={
     S.acct.busy=false;
     if(error){toast(error.message,true);render();return}
     await whoami();const t=S.team.find(u=>u.id===S.me.id);if(t)t.display_name=S.me.display_name;toast('Saved.');render()},
-  procadd:()=>{S.procEdit={id:null,name:'',process:'',regular:false};render();const n=$('prName');if(n)n.focus()},
-  procedit:d=>{const p=S.procs.find(x=>String(x.id)===d.id);if(!p||!mgr())return;S.procEdit=Object.assign({},p);render()},
+  procadd:()=>{S.procEdit={id:null,name:'',process:'',kind:'property_manager',other_names:[],senders:[],auto_import:true,regular:false};render();const n=$('prName');if(n)n.focus()},
+  procedit:d=>{const p=S.procs.find(x=>String(x.id)===d.id);if(!p||!mgr())return;S.procEdit=Object.assign({kind:'property_manager',other_names:[],senders:[],auto_import:true},p);render()},
   proccancel:()=>{S.procEdit=null;render()},
-  procsave:async()=>{const ed=S.procEdit;if(!ed)return;const v=id=>$(id).value.trim(),name=v('prName'),process=v('prText'),regular=$('prRegular').checked;
-    if(name.length<2){toast('Fill in the company name.',true);return}
-    if(!process&&!regular){toast('Fill in how to get approval.',true);return}
-    const email=v('prEmail');if(email&&!/^\S+@\S+\.\S+$/.test(email)){toast('That email address does not look right.',true);return}
-    const row={name,process,regular,contact_name:v('prContact')||null,contact_phone:v('prPhone')||null,contact_email:email||null,preapproved:v('prPre')||null,
+  procsave:async()=>{const ed=S.procEdit;if(!ed)return;const name=$('prName').value.trim(),process=$('prText').value.trim();
+    if(name.length<2){toast('Type the company name.',true);return}
+    const v=id=>$(id).value.trim(),email=v('prEmail');if(email&&!/^\S+@\S+\.\S+$/.test(email)){toast('That email address does not look right.',true);return}
+    const row={name,process,regular:$('prRegular').checked,contact_name:v('prContact')||null,contact_phone:v('prPhone')||null,contact_email:email||null,preapproved:v('prPre')||null,
       updated_at:new Date().toISOString(),updated_by_name:S.me.display_name||S.me.email||null};
+    if(admin())Object.assign(row,{kind:$('prKind').value,other_names:listOf($('prOther').value),senders:listOf($('prSenders').value).map(x=>x.toLowerCase().replace(/^.*@/,'')),auto_import:$('prAuto').checked});
     const r=ed.id?await SB.from('work_order_source_processes').update(row).eq('id',ed.id).select('id'):await SB.from('work_order_source_processes').insert(row).select('id');
     if(r.error||!(r.data||[]).length){toast('It could not be saved'+(r.error?': '+(/duplicate/.test(r.error.message)?'that company is already listed.':r.error.message):'.'),true);return}
-    S.procEdit=null;toast('Saved.');await load()},
+    S.procEdit=null;toast('Company saved. The mail check uses it from its next run.');await load()},
   procdel:async(d,el)=>{const ed=S.procEdit;if(!ed||!ed.id)return;if(el.dataset.armed!=='1'){el.dataset.armed='1';el.textContent='Yes, remove it';el.style.color='var(--bad)';return}
     const r=await SB.from('work_order_source_processes').delete().eq('id',ed.id).select('id');
     if(r.error||!(r.data||[]).length){toast('It could not be removed'+(r.error?': '+r.error.message:'.'),true);return}
@@ -305,7 +318,7 @@ const A={
 document.addEventListener('click',e=>{const el=e.target.closest('[data-a]');if(!el||!A[el.dataset.a]||el.disabled)return;A[el.dataset.a](el.dataset,el)});
 document.addEventListener('change',async e=>{const el=e.target;if(!el.dataset.user||!admin())return;
   const k=el.dataset.k,val=el.value.trim(),u=S.team.find(x=>x.id===el.dataset.user);
-  const patch=k==='role'?(val==='manager'?{role:'csr',manager:true,senior:false}:val==='senior'?{role:'tech',manager:false,senior:true}:{role:val,manager:false,senior:false}):{[k]:val};
+  const patch=k==='role'?(val==='manager'?{role:'csr',manager:true,parts_lead:false,senior:false}:val==='partslead'?{role:'csr',manager:false,parts_lead:true,senior:false}:val==='senior'?{role:'tech',manager:false,parts_lead:false,senior:true}:{role:val,manager:false,parts_lead:false,senior:false}):{[k]:val};
   const {error}=await SB.from('profiles').update(patch).eq('id',el.dataset.user);
   if(error){toast(error.message,true);if(u)el.value=(k==='role'?roleKey(u):u[k])||'';return}
   if(u)Object.assign(u,patch);if(u&&u.id===S.me.id&&k==='display_name'){S.me.display_name=val;render()}

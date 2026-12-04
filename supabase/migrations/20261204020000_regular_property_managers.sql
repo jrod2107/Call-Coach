@@ -1,4 +1,4 @@
--- Regular property managers on file (2026-12-02).
+-- Regular property managers on file (written 2026-12-02, applied by the owner on 2026-12-04 after work_order_companies).
 -- The approval-process list in Company settings also holds each company's contact details and whether it is one of
 -- our regular property managers. The call intake lists the regulars as buttons; picking one skips the contact boxes,
 -- and the details on file go into the property manager note on the Housecall Pro job. Regulars do not prepay.

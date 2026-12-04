@@ -2,7 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
 // Reads a parts-house invoice or packing slip (photos or a PDF) and returns its lines as JSON.
 // It only reads. The Stock page shows the lines for review and nothing is saved until a person confirms.
-// Office only: the caller must be a signed-in profile with role csr or admin.
+// Parts lead, manager or admin only (is_parts_lead in the database). Other office accounts are turned away.
 //
 // Secrets (shared with desk-ask and coach-suggest):
 //   ANTHROPIC_API_KEY     required
@@ -16,8 +16,8 @@ const cors = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
 
-const OFFICE = ["csr", "admin"];
-async function isOffice(req: Request): Promise<boolean> {
+// Parts lead, manager or admin only. The database decides through is_parts_lead(), called as the signed-in person.
+async function canReceive(req: Request): Promise<boolean> {
   const jwt = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
   if (!jwt.startsWith("eyJ")) return false;
   const url = Deno.env.get("SUPABASE_URL"), anon = Deno.env.get("SUPABASE_ANON_KEY");
@@ -27,10 +27,9 @@ async function isOffice(req: Request): Promise<boolean> {
   if (u.status !== 200) return false;
   const uid = String(((await u.json()) as Record<string, unknown>)?.id || "");
   if (!uid) return false;
-  const p = await fetch(`${url}/rest/v1/profiles?id=eq.${encodeURIComponent(uid)}&select=role`, { headers: h });
-  if (p.status !== 200) return false;
-  const rows = (await p.json()) as Record<string, unknown>[];
-  return Array.isArray(rows) && rows.length === 1 && OFFICE.includes(String(rows[0].role));
+  const r = await fetch(`${url}/rest/v1/rpc/is_parts_lead`, { method: "POST", headers: { ...h, "Content-Type": "application/json" }, body: "{}" });
+  if (r.status !== 200) return false;
+  return (await r.json()) === true;
 }
 
 const SYSTEM = `You read invoices and packing slips from appliance parts distributors for an appliance repair company.
@@ -53,7 +52,7 @@ const IMG = ["image/jpeg", "image/png", "image/webp", "image/gif"];
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
-  if (!(await isOffice(req))) return json({ error: "Receiving an invoice is limited to office accounts." }, 401);
+  if (!(await canReceive(req))) return json({ error: "Receiving an invoice is limited to parts leads, managers and admins." }, 403);
 
   const apiKey = Deno.env.get("ANTHROPIC_API_KEY");
   if (!apiKey) return json({ error: "ANTHROPIC_API_KEY is not set" }, 500);

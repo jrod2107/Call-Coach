@@ -29,19 +29,31 @@ This file is public (the repository is public). Never put secrets, customer deta
 
 ## How it is built
 
-- Static pages on GitHub Pages, one folder per tool: `home`, `intake`, `tobook`, `schedule`, `jobs`, `triage`,
-  `workorders`, `pricing`, `zones`, `parts`, `stock`, `settings`. The call coach is the root `index.html`.
+- Static pages on GitHub Pages, one folder per tool: `home`, `intake`, `tobook`, `schedule`, `jobs`, `eod`,
+  `triage`, `workorders`, `pricing`, `zones`, `parts`, `stock`, `settings`. The call coach is the root `index.html`.
 - Shared files at the root: `config.js` (settings), `shell.js` (the menu), `app.css` (the look), `auth.js` (sign-in,
   the staff profile and the two-step check, used by every signed-in page), `gate.js` (the sign-in screen for pages
   whose content is kept in the database, not on the web host).
 - Supabase project "Call-Coach-CA": database, sign-in, server functions (`supabase/functions`), scheduled jobs.
   Every database change is also saved as a file in `supabase/migrations`.
+  `config.js` makes every browser call to a server function run in the database's region (us-east-2), so staff
+  overseas are not slowed by functions running far from the database. Keep new function calls on `fetch` or
+  `functions.invoke` so they pick this up.
+- Work orders arrive by email: server function `work-order-collect` checks the office inboxes every 10 minutes and
+  saves drafts for the office to review. It opens only mail from the general sender list and from companies on the
+  Settings company list with auto-import on; a company with auto-import off is never opened. Each import is matched
+  to a company by name or other names and checked against the zone map (`work_orders.zone_check`): manufacturer
+  warranty jobs only inside the "Manufacturer warranty area", others anywhere in the "Full Service Area".
 - Housecall Pro is still the source of truth for jobs and customers. The Jobs page is a read-only copy,
-  refreshed every 10 minutes (hourly for the last 60 days). Nothing writes back to Housecall Pro yet.
+  refreshed every 10 minutes (hourly for the last 60 days). The only write-back is the End of day report: it adds
+  each technician's job notes to the job in Housecall Pro (server function `eod-send`). Nothing else writes back yet.
 - Roles live in `profiles`: `admin`, `csr` (office), `tech`, `stock`, `pending`. Manager is `csr` with
-  `manager = true`. Senior technician is `tech` with `senior = true`. Helper functions: `has_role`,
-  `is_admin`, `is_manager`, `can_see_job`.
-- Two-step sign-in is required by the database for job data.
+  `manager = true`. Parts lead is `csr` with `parts_lead = true`: it can cancel a part, receive supplier invoices
+  and see the intake "Other" lists, nothing else a manager can. Senior technician is `tech` with `senior = true`.
+  Helper functions: `has_role`, `is_admin`, `is_manager`, `is_parts_lead` (also true for managers and admins),
+  `can_see_job`.
+- Two-step sign-in (the 6-digit code) is required by the database for job data, intakes, call transcripts and
+  work orders, and by the Housecall Pro lookup functions.
 - Backups: `backups.take()` copies every table nightly into `backups.snapshots` (30 days kept, plus monthly
   for a year). `select * from backups.restore_test()` rehearses a restore without touching live data.
 - Off-site copy: the office Mac fetches the latest snapshot at 3 am (catch-up at noon), encrypts it, and saves
@@ -55,16 +67,16 @@ This file is public (the repository is public). Never put secrets, customer deta
 - Each page still decides for itself which roles may open it (its `allowed()` check). The database is what
   enforces access; keep these page checks in step with `shell.js` when a role changes.
 - There is no test copy of the site or database. Changes go straight to live.
-- Two-step sign-in does not yet cover intakes, call transcripts, work orders or the Housecall Pro lookup.
 - No idle sign-out. No spending limits on the AI-backed server functions.
-- The invoice reader accepts any office account; it should be managers only.
 - Free Supabase plan (no provider backups, can pause) and GitHub Pages hosting: both must change before
   payments or a customer portal.
 
 ## Layout rules
 
 - One menu on every page (`shell.js`): left side on desktop, bottom bar on phones with at most five items. The
-  standard order is the same for everyone. Each person can reorder their own menu in Settings, under My menu;
+  standard order is the same for everyone, except technicians: they get "My day" (Home, Schedule, Parts desk,
+  End of day, which are also their phone bar) and then "More" for the rest. Home is their Tech Home: today's
+  visits, the End of day status and their parts. Each person can reorder their own menu in Settings, under My menu;
   that order is kept on the device and never changes which pages a role can open.
 - Settings in one place, split into "My account" and "Company settings" (admins).
 - Each role sees only what it can use, and the database enforces the same thing.

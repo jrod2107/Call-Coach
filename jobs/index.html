@@ -132,7 +132,7 @@ const S={session:null,me:null,aal:null,next:null,mfa:null,jobs:[],stale:[],clean
 const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
 const allowed=()=>!!S.me&&['csr','admin','tech'].includes(S.me.role);
 const seesAll=()=>office()||(S.me&&S.me.role==='tech'&&S.me.senior);
-const roleLabel=()=>S.me.role==='csr'?(S.me.manager?'manager':'office'):S.me.role==='tech'&&S.me.senior?'senior tech':S.me.role;
+const roleLabel=()=>S.me.role==='csr'?(S.me.manager?'manager':S.me.parts_lead?'parts lead':'office'):S.me.role==='tech'&&S.me.senior?'senior tech':S.me.role;
 
 let toastTimer;
 function toast(msg,bad){const t=$('toast');t.textContent=msg;t.className=bad?'bad':'';t.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>{t.hidden=true},bad?7000:4200)}
@@ -158,7 +158,7 @@ async function load(){
 }
 /* Loaded after the schedule so the page shows fast: jobs left open in Housecall Pro after their visit date
    (the clean-up list), and the open parts for each job so the schedule can show whether a job is waiting on parts. */
-const PART_OPEN=['need_to_order','ordered','backordered','shipped','received'];
+const PART_OPEN=['need_to_order','ordered','backordered','shipped','ready_for_pickup','received'];
 /* The clean-up list starts here. Older jobs are in the copy and searchable, but are left for a later pass.
    Housecall Pro changes to jobs from the last 60 days come over hourly; older ones need a re-import. */
 const CLEAN_FROM='2026-11-01';
