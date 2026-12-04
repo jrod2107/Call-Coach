@@ -34,6 +34,7 @@ textarea{resize:vertical;min-height:64px}
 .pill.bad{background:var(--bad-bg);color:var(--bad)} .pill.good{background:var(--good-bg);color:var(--good)}
 .notice{background:var(--warn-bg);color:var(--warn);border-radius:var(--r);padding:10px 12px;margin:10px 0}
 .notice.bad{background:var(--bad-bg);color:var(--bad)} .notice.good{background:var(--good-bg);color:var(--good)}
+.cobox{background:var(--sunk);border-radius:var(--r);padding:10px 12px;display:flex;flex-direction:column;gap:6px}
 .partsbox{background:var(--sunk);border-radius:var(--r);padding:10px 12px;display:flex;flex-direction:column;gap:8px}
 .prow{display:grid;grid-template-columns:1fr 1.4fr 70px;gap:8px}
 @media (max-width:520px){.prow{grid-template-columns:1fr 70px}.prow .fld:nth-child(2){grid-column:1/-1;order:3}}
@@ -98,16 +99,16 @@ function dayStart(d){const [y,m,dd]=d.split('-').map(Number);
 const nextDay=d=>{const t=new Date(d+'T12:00:00Z');t.setUTCDate(t.getUTCDate()+1);return t.toISOString().slice(0,10)};
 
 const OUTCOMES=[['fixed','Done, nothing needed'],['needs_part','Needs a part'],['return_visit','Needs a return visit'],['quote_given','Quote given, customer deciding'],['no_one_home','No one home'],['declined','Customer declined'],['other','Other']];
-const OUT=Object.fromEntries(OUTCOMES);
+const OUT=Object.fromEntries(OUTCOMES);OUT.covered='Covered by another technician';
 const PAIDS=[['yes','Collected'],['no','Not collected'],['not_due','Nothing due today']];
 const PAID=Object.fromEntries(PAIDS);
 const WORK={'needs scheduling':'Needs scheduling',scheduled:'Scheduled','in progress':'In progress','complete unrated':'Finished','complete rated':'Finished','user canceled':'Canceled','pro canceled':'Canceled'};
 const workWord=s=>WORK[s]||s||'Unknown';
-const needsOffice=e=>!!String(e.close_out||'').trim()||e.paid==='no'||['needs_part','return_visit','quote_given','no_one_home'].includes(e.outcome);
+const needsOffice=e=>!!String(e.close_out||'').trim()||(e.outcome!=='covered'&&(e.paid==='no'||['needs_part','return_visit','quote_given','no_one_home'].includes(e.outcome)));
 
 const PART_OPEN=['need_to_order','ordered','backordered','shipped','received'];
 const PART_WORD={need_to_order:'Need to order',ordered:'Ordered',backordered:'Backordered',shipped:'Shipped',received:'Received'};
-const S={session:null,me:null,aal:null,tab:'mine',date:todayCT(),jobs:[],rep:null,ent:{},parts:[],notes:{},showOffice:{},warnParts:false,
+const S={session:null,me:null,aal:null,tab:'mine',date:todayCT(),jobs:[],rep:null,ent:{},parts:[],notes:{},showOffice:{},warnParts:false,co:{},iAmLead:false,
   sum:{jobs:[],reps:[],ents:[]},loading:false,err:'',busy:false,result:null};
 const allowed=()=>!!S.me&&['csr','admin','tech'].includes(S.me.role);
 const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
@@ -142,7 +143,22 @@ async function loadMine(){
   if(r.error)throw r.error;S.rep=r.data||null;S.ent={};
   if(S.rep){const e=await SB.from('eod_job_entries').select('*').eq('report_id',S.rep.id);if(e.error)throw e.error;
     for(const x of e.data||[])S.ent[x.job_id]=x}
+  /* Other technicians on the same jobs, and what they put. The database returns only jobs you may see. */
+  S.co={};
+  if(S.jobs.length){const c=await SB.rpc('eod_co_techs',{p_date:S.date,p_jobs:S.jobs.map(j=>j.id)});if(c.error)throw c.error;
+    for(const x of c.data||[])(S.co[x.job_id]=S.co[x.job_id]||[]).push(x)}
+  const me=await SB.from('profiles').select('lead_tech').eq('id',S.me.id).maybeSingle();S.iAmLead=!!(me.data&&me.data.lead_tech);
 }
+/* Who you can mark a shared job "Covered by". On a job with a lead tech, the lead writes the report and the others
+   can mark it covered by the lead. With no lead tech on the job, either one can cover for the other. */
+function coverOptions(j){
+  const co=S.co[j.id]||[];if(!co.length)return [];
+  const leads=co.filter(c=>c.lead_tech);
+  if(S.iAmLead)return [];
+  return leads.length?leads:co;
+}
+const nameOfCo=(j,id)=>((S.co[j.id]||[]).find(c=>c.profile_id===id)||{}).name||'another technician';
+const outWord=(j,e)=>e.outcome==='covered'?'Covered by '+nameOfCo(j,e.covered_by):OUT[e.outcome];
 async function loadSummary(){
   const jobs=await dayJobs(false);
   const r=await SB.from('eod_reports').select('*').eq('work_date',S.date);if(r.error)throw r.error;
@@ -161,12 +177,12 @@ async function ensureReport(){
 async function saveEntry(jobId,patch){
   if(locked())return;
   const cur=S.ent[jobId]||{job_id:jobId,outcome:null,paid:'not_due',note:'',close_out:''};
-  Object.assign(cur,patch);S.ent[jobId]=cur;
+  Object.assign(cur,patch);if(cur.outcome!=='covered')cur.covered_by=null;S.ent[jobId]=cur;
   if(!cur.outcome){return}                       /* nothing is saved until "what happened" is picked */
   try{
     const rep=await ensureReport();
     if(DEMO){cur.id=cur.id||'demo-'+jobId;return}
-    const row={outcome:cur.outcome,paid:cur.paid,note:cur.note||'',close_out:cur.close_out||''};
+    const row={outcome:cur.outcome,paid:cur.paid,note:cur.note||'',close_out:cur.close_out||'',covered_by:cur.covered_by||null};
     if(cur.id){const {error}=await SB.from('eod_job_entries').update(row).eq('id',cur.id);if(error)throw error}
     else{const {data,error}=await SB.from('eod_job_entries').insert({report_id:rep.id,job_id:jobId,...row}).select().single();if(error)throw error;Object.assign(cur,data)}
   }catch(e){toast('Not saved: '+(e.message||e),true)}
@@ -242,22 +258,36 @@ function vEntry(j){
   const offOpen=S.showOffice[j.id]||!!String(e.close_out||'').trim();
   const opt=(f,list,cur)=>list.map(([v,l])=>`<button type="button" data-a="pick" data-f="${f}" data-v="${v}" aria-pressed="${cur===v}" ${ro?'disabled':''}>${esc(l)}</button>`).join('');
   const hcp=e.hcp_note_status==='sent'?pill('Note added in Housecall Pro','good'):e.hcp_note_status==='failed'?pill('Note not in Housecall Pro: '+(e.hcp_note_error||'failed'),'bad'):'';
+  const covers=coverOptions(j),cov=e.outcome==='covered';
+  const coverBtns=covers.map(c=>`<button type="button" data-a="pick" data-f="outcome" data-v="covered" data-c="${esc(c.profile_id)}" aria-pressed="${cov&&e.covered_by===c.profile_id}" ${ro?'disabled':''}>Covered by ${esc(c.name)}</button>`).join('');
   return `<section class="job" data-job="${esc(j.id)}">
     <div class="name">#${esc(j.job_number||'')} ${esc(j.customer_name||'')} <span class="muted">${esc(j.city||'')}</span>
-      ${e.outcome?pill(OUT[e.outcome],'good'):pill('Not filled in','warn')} ${hcp}</div>
+      ${e.outcome?pill(outWord(j,e),'good'):pill('Not filled in','warn')} ${hcp}</div>
     <div class="muted">${esc([fmtTime(j.scheduled_start),j.job_type,j.description].filter(Boolean).join(' · '))}</div>
-    <div class="fld"><span class="lbl">What happened</span><div class="choices">${opt('outcome',OUTCOMES,e.outcome)}</div></div>
+    ${vCo(j)}
+    <div class="fld"><span class="lbl">What happened</span><div class="choices">${coverBtns}${opt('outcome',OUTCOMES,e.outcome)}</div></div>
+    ${cov?`<p class="muted">${esc(nameOfCo(j,e.covered_by))}'s report covers this job, so nothing more is needed from you. No second note goes to Housecall Pro.</p>`:''}
     ${e.outcome==='needs_part'?vParts(j,ro):''}
-    <div class="fld"><span class="lbl">Payment</span><div class="choices">${opt('paid',PAIDS,e.paid||'not_due')}</div></div>
+    ${cov?'':`<div class="fld"><span class="lbl">Payment</span><div class="choices">${opt('paid',PAIDS,e.paid||'not_due')}</div></div>`}
     <div class="fld"><span class="lbl">Job notes</span>
       <div><button type="button" data-a="notes" aria-expanded="${!!(nt&&nt.open)}">${nt&&nt.open?'Hide':'See'} the notes already in Housecall Pro</button></div>
       ${nt&&nt.open?`<div class="hcpnotes">${nt.loading?'<span class="muted">Loading…</span>':nt.err?`<span class="muted">${esc(nt.err)}</span>`:nt.list.length?nt.list.map(n=>`<div class="txt">${esc(n)}</div>`).join(''):'<span class="muted">No notes on this job yet.</span>'}</div>`:''}</div>
-    <label class="fld"><span>Add a note for Housecall Pro (skip it if the notes there already say it)</span>
-      <textarea data-f="note" maxlength="4000" ${ro?'disabled':''}>${esc(e.note||'')}</textarea></label>
+    ${cov?'':`<label class="fld"><span>Add a note for Housecall Pro (skip it if the notes there already say it)</span>
+      <textarea data-f="note" maxlength="4000" ${ro?'disabled':''}>${esc(e.note||'')}</textarea></label>`}
     ${offOpen?`<label class="fld"><span>What the office needs to do</span>
       <textarea data-f="close_out" maxlength="1000" ${ro?'disabled':''}>${esc(e.close_out||'')}</textarea></label>`
       :`<div><button type="button" data-a="office" ${ro?'disabled':''}>Let the office know something</button></div>`}
   </section>`;
+}
+/* The other technicians on a shared job, and what each one has put so far. */
+function vCo(j){
+  const co=S.co[j.id]||[];if(!co.length)return '';
+  return `<div class="cobox">${co.map(c=>{
+    const who=esc(c.name)+(c.lead_tech?' (lead tech)':'');
+    if(!c.outcome)return `<div>${pill('Shared job','info')} ${who} is also on this job and has not filled it in yet.</div>`;
+    if(c.outcome==='covered')return `<div>${pill('Shared job','info')} ${who} marked this job ${c.covered_by===S.me.id?'<b>covered by you</b>, so your answer is the one that goes in Housecall Pro.':'covered by '+esc(nameOfCo(j,c.covered_by))+'.'}</div>`;
+    return `<div>${pill('Shared job','info')} ${who} put: <b>${esc(OUT[c.outcome]||c.outcome)}</b>. Payment: ${esc(PAID[c.paid]||'')}.${c.report_status==='sent'?' Sent.':' Not sent yet.'}
+      ${c.note?`<div class="txt">${esc(c.note)}</div>`:''}${c.close_out?`<div class="txt"><b>Office to do:</b> ${esc(c.close_out)}</div>`:''}</div>`}).join('')}</div>`;
 }
 function vParts(j,ro){
   const list=partsOf(j);
@@ -295,27 +325,35 @@ function vMine(){
 }
 function vSummary(){
   const {jobs,reps,ents}=S.sum;
-  const entOf=Object.fromEntries(ents.map(e=>[e.job_id,e]));
   const repOf=Object.fromEntries(reps.map(r=>[r.id,r]));
+  /* On a shared job each technician has their own answer, so answers are matched by technician and job. */
+  const entBy={},entsOfJob={};
+  for(const e of ents){const r=repOf[e.report_id];if(r&&r.hcp_employee_id)entBy[r.hcp_employee_id+'|'+e.job_id]=e;(entsOfJob[e.job_id]=entsOfJob[e.job_id]||[]).push(e)}
+  const nameOfUser=Object.fromEntries(reps.map(r=>[r.user_id,r.user_name||'another technician']));
   const techs={};
-  for(const j of jobs)for(const n of (j.tech_names&&j.tech_names.length?j.tech_names:['Not assigned']))(techs[n]=techs[n]||[]).push(j);
+  for(const j of jobs){const ids=j.tech_hcp_ids||[],names=j.tech_names||[];
+    if(!names.length)(techs['Not assigned']=techs['Not assigned']||[]).push({j,hid:null});
+    names.forEach((n,i)=>(techs[n]=techs[n]||[]).push({j,hid:ids[i]||null}))}
+  /* The answer for one technician on one job. Older reports without the technician's id fall back to the job. */
+  const entFor=({j,hid})=>(hid&&entBy[hid+'|'+j.id])||((entsOfJob[j.id]||[]).length===1&&!repOf[entsOfJob[j.id][0].report_id].hcp_employee_id?entsOfJob[j.id][0]:null);
+  const sumWord=e=>e.outcome==='covered'?'Covered by '+(nameOfUser[e.covered_by]||'another technician'):OUT[e.outcome];
   const open=jobs.filter(j=>!/complete/.test(j.work_status||''));
   const owed=jobs.filter(j=>j.balance_cents>0);
   const flagged=ents.filter(needsOffice);
   /* A technician counts as reported when any of their jobs is in a sent report (names in the Hub and in
      Housecall Pro can differ, so this goes by the jobs, not the name). */
-  const sentFor=list=>list.some(j=>entOf[j.id]&&repOf[entOf[j.id].report_id]&&repOf[entOf[j.id].report_id].status==='sent');
+  const sentFor=list=>list.some(x=>{const e=entFor(x);return e&&repOf[e.report_id].status==='sent'});
   const notSent=Object.entries(techs).filter(([n,l])=>n!=='Not assigned'&&!sentFor(l)).length;
   const stat=(n,l)=>`<div class="stat"><b>${n}</b>${esc(l)}</div>`;
   const techBlock=([name,list])=>{
-    const rs=[...new Set(list.map(j=>entOf[j.id]&&repOf[entOf[j.id].report_id]).filter(Boolean))];
+    const rs=[...new Set(list.map(x=>{const e=entFor(x);return e&&repOf[e.report_id]}).filter(Boolean))];
     const sent=rs.filter(r=>r.status==='sent');
     const state=!rs.length?pill('No report yet','warn'):sent.length?pill('Report sent '+fmtTime(sent[0].sent_at),'good'):pill('Started, not sent','warn');
     return `<div class="tech"><header><h2>${esc(name)}</h2>${state}<span class="muted">${list.length} job${list.length>1?'s':''}</span></header>
-      ${list.map(j=>{const e=entOf[j.id];const r=e&&repOf[e.report_id];
+      ${list.map(x=>{const j=x.j,e=entFor(x);
         return `<div class="line"><div class="main">
           <div><b>#${esc(j.job_number||'')}</b> ${esc(j.customer_name||'')} <span class="muted">${esc(j.city||'')} · ${esc(workWord(j.work_status))}</span></div>
-          <div>${e?pill(OUT[e.outcome],e.outcome==='fixed'?'good':'warn')+' '+pill('Payment: '+PAID[e.paid],e.paid==='no'?'bad':''):pill('Not reported','warn')}
+          <div>${e?pill(sumWord(e),['fixed','covered'].includes(e.outcome)?'good':'warn')+(e.outcome==='covered'?'':' '+pill('Payment: '+PAID[e.paid],e.paid==='no'?'bad':'')):pill('Not reported','warn')}
             ${e&&e.hcp_note_status==='failed'?pill('Note not in Housecall Pro','bad'):''} ${j.balance_cents>0?pill('Balance '+money(j.balance_cents),'bad'):''}</div>
           ${e&&e.note?`<div class="txt">${esc(e.note)}</div>`:''}
           ${e&&e.close_out?`<div class="txt"><b>Office to do:</b> ${esc(e.close_out)}</div>`:''}
@@ -347,7 +385,8 @@ function render(){
 /* ---------- events ---------- */
 document.addEventListener('click',async e=>{const el=e.target.closest('[data-a]');if(!el||el.disabled)return;const a=el.dataset.a;
   if(a==='tab'){S.tab=el.dataset.t;load()}
-  if(a==='pick'){const job=el.closest('[data-job]').dataset.job;await saveEntry(job,{[el.dataset.f]:el.dataset.v});
+  if(a==='pick'){const job=el.closest('[data-job]').dataset.job;
+    await saveEntry(job,el.dataset.v==='covered'?{outcome:'covered',covered_by:el.dataset.c}:{[el.dataset.f]:el.dataset.v});
     const keep=window.scrollY;render();window.scrollTo(0,keep)}
   if(a==='send')send();
   if(a==='sendanyway')send(true);
@@ -382,12 +421,14 @@ function demo(){
     J(3,14,'Sample Customer C','San Marcos','Dishwasher','Not draining','Tech One','in progress'),
     J(4,10,'Sample Customer D','Wimberley','Washer','Loud on spin','Tech Two','complete unrated'),
     J(5,15,'Sample Customer E','Lockhart','Oven','Bake not heating','Tech Two','scheduled')];
+  all[2].tech_names=['Tech One','Lead Tech'];
   if(office()){
     S.sum={jobs:all,reps:[{id:'r1',user_name:'Tech One',status:'sent',sent_at:at(17.7),day_note:'Truck low on dryer belts.'}],
       ents:[{report_id:'r1',job_id:'j1',outcome:'fixed',paid:'yes',note:'Replaced defrost heater. Tested 20 minutes.',close_out:''},
         {report_id:'r1',job_id:'j2',outcome:'needs_part',paid:'no',note:'Heating element open. Customer wants to pay when we return.',close_out:'Order element WP3387747 and book return.',hcp_note_status:'sent'},
         {report_id:'r1',job_id:'j3',outcome:'quote_given',paid:'yes',note:'Quoted pump replacement.',close_out:'Call back Thursday for answer.'}]};
-  }else{S.parts=[{id:'p1',tag:'P01101',job_number:'7702',part_number:'WP3387747',description:'Heating element',qty:1,status:'need_to_order'}];S.jobs=all.filter(j=>j.tech_names[0]==='Tech One');S.rep=null;S.ent={j1:{job_id:'j1',id:'e1',outcome:'fixed',paid:'yes',note:'Replaced defrost heater.',close_out:''}};S.rep={id:'demo-r',status:'draft',work_date:S.date,day_note:''}}
+  }else{S.parts=[{id:'p1',tag:'P01101',job_number:'7702',part_number:'WP3387747',description:'Heating element',qty:1,status:'need_to_order'}];S.jobs=all.filter(j=>j.tech_names[0]==='Tech One');S.rep=null;S.ent={j1:{job_id:'j1',id:'e1',outcome:'fixed',paid:'yes',note:'Replaced defrost heater.',close_out:''}};S.rep={id:'demo-r',status:'draft',work_date:S.date,day_note:''};
+    S.co={j3:[{job_id:'j3',profile_id:'L',name:'Lead Tech',lead_tech:true,outcome:'quote_given',paid:'yes',note:'Quoted pump replacement. Customer calling back Thursday.',close_out:'',covered_by:null,report_status:'draft'}]}}
   render();
 }
 

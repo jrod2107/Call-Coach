@@ -6,7 +6,8 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 // 2. Reads the report, its job lines and the jobs WITH THE CALLER'S OWN SIGN-IN, so the database rules decide
 //    what they may see. The report must be the caller's own.
 // 3. Adds each job line's note to that job in Housecall Pro (POST /jobs/{id}/notes). Lines already sent are skipped,
-//    so calling this again only retries what failed.
+//    so calling this again only retries what failed. A job marked "Covered by" another technician gets no note
+//    from this report: the other technician's report writes it, and names the helpers ("Worked with").
 // 4. Locks the report (status "sent") and posts the close-out items to the Customer Watch team chat through the
 //    incoming webhook in the CUSTOMER_WATCH_WEBHOOK_URL secret. The post names the job number and customer only:
 //    no phone numbers, emails or addresses.
@@ -90,8 +91,21 @@ const dayLabel = (d: string) =>
   new Date(d + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
 
 // A line needs the office when the tech wrote a close-out, payment was not collected, or the job is not finished.
+// A job covered by another technician only needs the office if this tech wrote something for them.
 const needsOffice = (e: Row) =>
-  String(e.close_out || "").trim() !== "" || e.paid === "no" || ["needs_part", "return_visit", "quote_given", "no_one_home"].includes(String(e.outcome));
+  String(e.close_out || "").trim() !== "" ||
+  (e.outcome !== "covered" && (e.paid === "no" || ["needs_part", "return_visit", "quote_given", "no_one_home"].includes(String(e.outcome))));
+
+// The other technicians on these jobs and what they put (eod_co_techs, read as the user).
+async function coTechs(jwt: string, day: string, jobIds: unknown[]): Promise<Row[]> {
+  const r = await fetch(`${URL_()}/rest/v1/rpc/eod_co_techs`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${jwt}`, apikey: ANON(), "Content-Type": "application/json" },
+    body: JSON.stringify({ p_date: day, p_jobs: jobIds }),
+  });
+  if (r.status !== 200) return [];
+  return await r.json();
+}
 
 Deno.serve(async (req: Request) => {
   const origin = req.headers.get("origin");
@@ -126,19 +140,25 @@ Deno.serve(async (req: Request) => {
     const jobOf = new Map(jobs.map((j) => [j.id, j]));
     const who = String(rep.user_name || prof[0].display_name || prof[0].email || "Technician");
     const day = dayLabel(String(rep.work_date));
+    const co = await coTechs(jwt, String(rep.work_date), entries.map((e) => e.job_id));
+    const nameOf = new Map(co.map((c) => [c.profile_id, String(c.name || "another technician")]));
 
     // ---- notes into Housecall Pro
     const results: Row[] = [];
     for (const e of entries) {
       const j = jobOf.get(e.job_id);
       if (e.hcp_note_status === "sent") { results.push({ job_id: e.job_id, ok: true }); continue; }
+      // Covered by another technician: their report writes the note, so nothing goes to Housecall Pro from this one.
+      if (e.outcome === "covered") { results.push({ job_id: e.job_id, ok: true, covered: true }); continue; }
       if (!j) {
         await patch("eod_job_entries", String(e.id), { hcp_note_status: "failed", hcp_note_error: "You cannot see this job." });
         results.push({ job_id: e.job_id, ok: false, error: "You cannot see this job." });
         continue;
       }
+      const helpers = co.filter((c) => c.job_id === e.job_id && c.outcome === "covered" && c.covered_by === uid).map((c) => String(c.name));
       const lines = [
         `End of day report: ${who}, ${day}`,
+        helpers.length ? `Worked with: ${helpers.join(", ")}` : "",
         `Result: ${OUTCOME[String(e.outcome)] || e.outcome}`,
         PAID[String(e.paid)] || "",
         String(e.note || "").trim() ? `Note: ${String(e.note).trim()}` : "",
@@ -168,7 +188,7 @@ Deno.serve(async (req: Request) => {
       } else {
         const items = open.map((e) => {
           const j = jobOf.get(e.job_id) || {};
-          const bits = [OUTCOME[String(e.outcome)] || String(e.outcome)];
+          const bits = [e.outcome === "covered" ? `Covered by ${nameOf.get(e.covered_by) || "another technician"}` : (OUTCOME[String(e.outcome)] || String(e.outcome))];
           if (e.paid === "no") bits.push("payment not collected");
           if (String(e.close_out || "").trim()) bits.push("office to do: " + String(e.close_out).trim());
           return `- Job #${j.job_number || "?"}, ${j.customer_name || "customer"}: ${bits.join("; ")}`;

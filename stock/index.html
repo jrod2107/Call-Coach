@@ -373,7 +373,7 @@ function dLocs(){
    A photo or PDF of a parts-house invoice is read by the invoice-read function, which only returns the lines.
    Each line is matched to an open job part on the Parts desk by part number. A match is received for that job;
    anything else must be sent to Stock or skipped by the person reviewing. Nothing is saved until they confirm. */
-const OPEN_PART=['need_to_order','ordered','backordered','shipped'];
+const OPEN_PART=['need_to_order','ordered','backordered','shipped','ready_for_pickup'];
 const normPn=s=>String(s||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
 const addDays=(iso,n)=>{const d=new Date(iso+'T12:00:00');d.setDate(d.getDate()+n);return d.toLocaleDateString('en-CA')};
 function invCands(line){

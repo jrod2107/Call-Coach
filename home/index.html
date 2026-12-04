@@ -42,6 +42,24 @@ td select{width:150px}
 .notice{background:var(--bad-bg);color:var(--bad);border-radius:var(--r);padding:9px 11px;margin:10px 0}
 #toast{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:var(--r);max-width:min(92vw,560px);z-index:50;font-weight:600}
 #toast.bad{background:var(--bad);color:#fff}
+.pill.warn{background:var(--warn-bg);color:var(--warn)} .pill.good{background:var(--good-bg);color:var(--good)}
+.pill.bad{background:var(--bad-bg);color:var(--bad)} .pill.info{background:var(--info-bg);color:var(--info)}
+/* Your day: today's visits and the End of day report, for anyone linked to a Housecall Pro technician */
+.day{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:12px;align-items:start}
+@media (max-width:760px){.day{grid-template-columns:minmax(0,1fr)}}
+.visits{list-style:none;margin:0;padding:0}
+.visits li+li{border-top:1px solid var(--line)}
+.visits a{display:flex;gap:12px;align-items:center;min-height:56px;padding:10px 14px;text-decoration:none;color:var(--ink)}
+.visits a:hover{background:var(--sunk)}
+.visits .t{flex:none;width:7.5em;font-variant-numeric:tabular-nums;font-weight:600}
+.visits .c{flex:1;min-width:0}.visits .c b,.visits .c span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.visits .c span{color:var(--muted);font-size:13px}
+@media (max-width:480px){.visits a{flex-wrap:wrap;gap:4px 10px}.visits .t{width:auto}.visits .c{flex-basis:100%;order:3}}
+.empty{padding:14px;color:var(--muted)}
+.eod{display:flex;flex-direction:column;gap:8px;padding:14px}
+.eod b{font-size:15px}
+a.btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:8px 14px;border-radius:var(--r);font-weight:600;text-decoration:none;border:1px solid var(--line);color:var(--ink);background:var(--surface)}
+a.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 </style>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
@@ -59,7 +77,8 @@ td select{width:150px}
 /* Home: one page per role. It only reads data the signed-in person may already see (row-level security decides),
    and shows the tools that role can open. First version: Parts desk and intake numbers. */
 const CFG=window.COACH_CONFIG||{};
-const SB=Auth.client();
+const DEMO=['localhost','127.0.0.1'].includes(location.hostname)&&/[?&]demo=1/.test(location.search);   /* stand-in data, local preview only */
+const SB=DEMO?null:Auth.client();
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const today=()=>new Date().toLocaleDateString('en-CA');
@@ -68,7 +87,19 @@ const daysUntil=iso=>Math.round((new Date(iso+'T12:00:00')-new Date(today()+'T12
 const ROLES=['admin','manager','partslead','csr','senior','tech','stock','pending'];
 const ROLE_NAME={admin:'Admin',manager:'Manager',partslead:'Parts lead (office)',csr:'Office (takes calls)',senior:'Senior technician',tech:'Technician',stock:'Stock helper',pending:'Waiting for access'};
 const roleKey=u=>u&&u.role==='csr'&&u.manager?'manager':u&&u.role==='csr'&&u.parts_lead?'partslead':u&&u.role==='tech'&&u.senior?'senior':(u&&u.role);
-const S={session:null,me:null,parts:[],wos:[],intakes:[],team:[],tri:null,loading:false,err:''};
+const S={session:null,me:null,parts:[],wos:[],intakes:[],team:[],tri:null,day:null,loading:false,err:''};
+/* Times and "today" are always Central time, wherever the person is. */
+const TZ='America/Chicago',EOD_DUE_HOUR=18;
+const todayCT=()=>new Date().toLocaleDateString('en-CA',{timeZone:TZ});
+const hourCT=()=>Number(new Date().toLocaleString('en-US',{timeZone:TZ,hour:'numeric',hour12:false}))%24;
+const fmtTime=d=>new Date(d).toLocaleTimeString('en-US',{timeZone:TZ,hour:'numeric',minute:'2-digit'});
+/* The moment a Central-time day starts, as an ISO time (the same rule as the End of day page). */
+function dayStart(d){const [y,m,dd]=d.split('-').map(Number);
+  for(const h of [5,6]){const t=Date.UTC(y,m-1,dd,h);if(new Date(t).toLocaleString('en-US',{timeZone:TZ,hour:'numeric',hour12:false})%24===0)return new Date(t).toISOString()}
+  return new Date(Date.UTC(y,m-1,dd,6)).toISOString()}
+const nextDay=d=>{const t=new Date(d+'T12:00:00Z');t.setUTCDate(t.getUTCDate()+1);return t.toISOString().slice(0,10)};
+/* "Your day" shows for technicians, and for anyone else whose account is linked to a Housecall Pro technician. */
+const hasDay=()=>!!S.me&&!!S.me.hcp_employee_id&&['tech','csr','admin'].includes(S.me.role);
 const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
 const mgr=()=>!!S.me&&(S.me.role==='admin'||(S.me.role==='csr'&&!!S.me.manager));
 const allowed=()=>!!S.me&&['csr','admin','tech','stock'].includes(S.me.role);
@@ -83,6 +114,7 @@ async function whoami(){
 /* Work order and call numbers come from tables that need the 6-digit code. */
 const coded=()=>S.aal==='aal2';
 async function load(){
+  if(DEMO){demo();return}
   S.loading=true;render();
   const since=new Date(Date.now()-7*864e5).toISOString();
   const jobs=[S.me.role==='stock'?Promise.resolve({data:[]}):SB.from('parts').select('id,status,eta,return_by,returned_on,created_at,requested_by').limit(2000)];
@@ -94,7 +126,51 @@ async function load(){
   if(office()&&coded()){const w=await SB.from('work_orders').select('status,approval,invoice_sent_on,paid_on').limit(2000);S.wos=w.data||[];}
   S.intakes=office()&&coded()&&res[1]?res[1].data||[]:[];
   render();
+  loadDay();
   loadTriage();
+}
+/* Today's visits for this person, and today's End of day report. The database only returns this person's own
+   report, and only jobs they may see; job data needs the 6-digit code. */
+async function loadDay(){
+  S.day=null;if(!hasDay())return;
+  if(!coded()){S.day={locked:true};render();return}
+  try{
+    const d=todayCT();
+    const [j,r]=await Promise.all([
+      SB.from('jobs').select('id,job_number,customer_name,city,job_type,work_status,scheduled_start,scheduled_end,arrival_window')
+        .is('deleted_at',null).is('canceled_at',null).contains('tech_hcp_ids',[S.me.hcp_employee_id])
+        .gte('scheduled_start',dayStart(d)).lt('scheduled_start',dayStart(nextDay(d))).order('scheduled_start').limit(100),
+      SB.from('eod_reports').select('id,status,sent_at').eq('user_id',S.me.id).eq('work_date',d).maybeSingle()]);
+    if(j.error)throw j.error;
+    let filled=0;
+    if(!r.error&&r.data&&r.data.status!=='sent'){const e=await SB.from('eod_job_entries').select('id',{count:'exact',head:true}).eq('report_id',r.data.id);filled=e.count||0}
+    S.day={jobs:j.data||[],rep:r.error?null:r.data,eodErr:!!r.error,filled};
+  }catch(e){S.day={err:e.message||String(e)}}
+  render();
+}
+const VISIT={'needs scheduling':['Needs scheduling','warn'],scheduled:['Scheduled','info'],'in progress':['In progress','good'],'complete unrated':['Done','good'],'complete rated':['Done','good']};
+const pill=(l,t)=>`<span class="pill ${t||''}">${esc(l)}</span>`;
+const windowOf=j=>{const s=new Date(j.scheduled_start),e=j.arrival_window?new Date(s.getTime()+j.arrival_window*6e4):j.scheduled_end&&new Date(j.scheduled_end);return fmtTime(s)+(e?' to '+fmtTime(e):'')};
+function vEod(D){
+  const n=D.jobs.length,r=D.rep,late=!!S.demoLate||hourCT()>=EOD_DUE_HOUR;
+  if(D.eodErr)return `<div class="eod"><b>End of day</b><span class="muted">Could not check today's report.</span><a class="btn" href="../eod/">Open End of day</a></div>`;
+  if(r&&r.status==='sent')return `<div class="eod"><b>End of day</b><span>${pill('Sent','good')} at ${esc(fmtTime(r.sent_at))}</span><span class="muted">Nothing more to do today.</span><a class="btn" href="../eod/">See the report</a></div>`;
+  if(!n&&!r)return `<div class="eod"><b>End of day</b><span>${pill('Nothing to send')}</span><span class="muted">No visits today, so there is no report to fill in.</span><a class="btn" href="../eod/">Open End of day</a></div>`;
+  const st=r?pill(late?'Started, late':'Started, not sent',late?'bad':'warn'):pill(late?'Not started, late':'Not started',late?'bad':'warn');
+  const what=r?`${Math.min(D.filled,n)} of ${n} job${n===1?'':'s'} filled in.`:`${n} job${n===1?'':'s'} to fill in.`;
+  return `<div class="eod"><b>End of day</b><span>${st}</span><span class="muted">${what} ${late?'It was due at 6 pm. Send it now.':'Send it by 6 pm.'}</span>
+    <a class="btn primary" href="../eod/">${r?'Finish End of day':'Start End of day'}</a></div>`;
+}
+function vDay(){
+  const D=S.day;if(!hasDay())return '';
+  if(!D)return `<h3>Your day</h3><div class="panel"><div class="empty">Loading today's visits…</div></div>`;
+  if(D.locked)return `<h3>Your day</h3>${Auth.codeForm("Today's visits show customer names.",'../',S.next)}`;
+  if(D.err)return `<h3>Your day</h3><div class="notice">Today's visits could not be loaded: ${esc(D.err)}</div>`;
+  const list=D.jobs.length?`<ul class="visits">${D.jobs.map(j=>{const s=VISIT[j.work_status]||[j.work_status||'Unknown',''];
+      return `<li><a href="../jobs/#find=${encodeURIComponent(j.job_number||'')}"><span class="t">${esc(windowOf(j))}</span>
+        <span class="c"><b>${esc(j.customer_name||'Customer')}</b><span>${esc([j.city,j.job_type].filter(Boolean).join(' · '))}${j.job_number?' · #'+esc(j.job_number):''}</span></span>${pill(s[0],s[1])}</a></li>`}).join('')}</ul>`
+    :`<div class="empty">No visits on your schedule today.</div>`;
+  return `<h3>Your day</h3><div class="day"><div class="panel">${list}<div class="empty"><a href="../schedule/">See the full schedule</a></div></div><div class="panel">${vEod(D)}</div></div>`;
 }
 /* Triage numbers: coming jobs nobody has gone through yet, and suggested parts waiting for a sign-off.
    Job data needs two-step sign-in, so without it these stay hidden and the Triage page asks for the code. */
@@ -111,7 +187,7 @@ async function loadTriage(){
     const pay=await SB.from('jobs').select('id',{count:'exact',head:true}).is('deleted_at',null).is('canceled_at',null)
       .in('work_status',['needs scheduling','scheduled']).contains('tags',['Awaiting prepayment']);
     const [t,s,dp]=await Promise.all([SB.from('job_triage').select('job_id,status,model,parts_call').limit(2000),SB.from('job_triage_parts').select('job_id').eq('status','suggested').limit(2000),
-      SB.from('parts').select('job_number').in('status',['need_to_order','ordered','backordered','shipped','received']).limit(2000)]);
+      SB.from('parts').select('job_number').in('status',['need_to_order','ordered','backordered','shipped','ready_for_pickup','received']).limit(2000)]);
     if(t.error)return;   /* triage is not switched on yet */
     const done=new Set((t.data||[]).filter(x=>x.status==='triaged').map(x=>x.job_id)),tri=new Map((t.data||[]).map(x=>[x.job_id,x])),
       /* no model number on file, visit more than 24 hours away, and not triaged as 'no parts needed': worth a call */
@@ -141,7 +217,7 @@ function vAttention(){
   const P=S.parts,n=f=>P.filter(f).length,mine=p=>p.requested_by===S.me.id;
   if(office()){
     const weekJobs=S.intakes.filter(i=>i.outcome==='job').length,weekLeads=S.intakes.filter(i=>i.outcome!=='job').length;
-    return vTriage()+`<h3>Needs attention</h3><div class="grid">
+    return vDay()+vTriage()+`<h3>Needs attention</h3><div class="grid">
       ${stat(n(p=>p.status==='need_to_order'),'Parts waiting to be ordered','warn','../parts/')}
       ${stat(n(p=>['ordered','shipped'].includes(p.status)&&p.eta&&daysUntil(p.eta)<0),'Orders past their arrival date','bad','../parts/')}
       ${stat(n(p=>p.status==='backordered'),'Backordered with no ETA','bad','../parts/')}
@@ -158,10 +234,11 @@ function vAttention(){
       ${stat(weekJobs,'Booked as jobs','','../intake/')}${stat(weekLeads,'Saved as leads or incomplete','warn','../tobook/#calls')}</div>`}`;
   }
   if(S.me.role==='stock')return `<h3>Your work</h3><div class="grid"><a class="stat" href="../stock/"><b>Stock</b><span>Scan parts in, sort them, and keep the eBay list</span></a></div>`;
-  return vTriage()+`<h3>Your parts</h3><div class="grid">
+  /* Tech Home: today first, then parts, then triage. */
+  return vDay()+`<h3>Your parts</h3><div class="grid">
     ${stat(n(p=>p.status==='received'),'Parts in and ready for a job','good','../parts/')}
     ${stat(n(p=>mine(p)&&p.status==='need_to_order'),'Your requests waiting to be ordered','warn','../parts/')}
-    ${stat(n(p=>mine(p)&&['ordered','backordered','shipped'].includes(p.status)),'Your requests on the way','','../parts/')}</div>`;
+    ${stat(n(p=>mine(p)&&['ordered','backordered','shipped','ready_for_pickup'].includes(p.status)),'Your requests on the way','','../parts/')}</div>`+vTriage();
 }
 /* Team and access, the intake "Other" lists and the rest of the company settings live on the Settings page. */
 function vHome(){
@@ -179,7 +256,7 @@ function vWaiting(){return `<div class="card"><h2>Waiting for access</h2>
   <button data-a="signout">Sign out</button></div>`}
 function render(){
   if(window.AppShell)AppShell.set(S.session?S.me:null);   /* the shared menu shows what this role can open */
-  $('app').innerHTML=!SB?'<div class="card"><h2>Home</h2><p>This page is missing its configuration (config.js).</p></div>'
+  $('app').innerHTML=!SB&&!DEMO?'<div class="card"><h2>Home</h2><p>This page is missing its configuration (config.js).</p></div>'
     :!S.session?vLogin():!allowed()?vWaiting():vHome();
 }
 
@@ -191,7 +268,22 @@ document.addEventListener('submit',async e=>{if(e.target.id!=='login')return;e.p
   const {data,error}=await Auth.signIn($('lgEmail').value,$('lgPass').value);
   if(error){msg.textContent=error.message;return}
   S.session=data.session;await whoami();render();if(allowed())load()});
+/* Local preview with stand-in data: ?demo=1, and &as=office or &late=1 to see the other cases. Never on the live site. */
+function demo(){
+  const q=location.search,at=(h,m)=>{const t=new Date(dayStart(todayCT()));t.setUTCMinutes(t.getUTCMinutes()+h*60+(m||0));return t.toISOString()};
+  S.session={demo:true};S.aal='aal2';
+  S.me=/as=office/.test(q)?{id:'m',display_name:'Demo Manager',email:'demo@example.com',role:'csr',manager:true,hcp_employee_id:null}
+    :{id:'t1',display_name:'Tech One',email:'tech@example.com',role:'tech',hcp_employee_id:'pro_1'};
+  S.parts=[{status:'received'},{status:'need_to_order',requested_by:'t1'},{status:'ordered',requested_by:'t1'},{status:'shipped',requested_by:'t1'}];
+  const J=(n,h,name,city,type,st)=>({id:'j'+n,job_number:String(7700+n),scheduled_start:at(h),arrival_window:120,customer_name:name,city,job_type:type,work_status:st});
+  S.day={jobs:/none=1/.test(q)?[]:[J(1,8,'Sample Customer A','Austin','Refrigerator repair','complete unrated'),J(2,10,'Sample Customer B','Round Rock','Washer diagnostic','in progress'),J(3,13,'Sample Customer C','Pflugerville','Dryer repair','scheduled')],
+    rep:/sent=1/.test(q)?{id:'r',status:'sent',sent_at:at(17,40)}:/started=1/.test(q)?{id:'r',status:'draft'}:null,filled:1};
+  S.demoLate=/late=1/.test(q);
+  S.tri={late:0,due:1,later:3,signoff:0,ask:1,pay:0};
+  render();
+}
 (async function boot(){
+  if(DEMO){load();return}
   if(!SB){render();return}
   S.session=await Auth.session(s=>{S.session=s});
   if(S.session)await whoami();

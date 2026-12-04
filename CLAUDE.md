@@ -36,6 +36,14 @@ This file is public (the repository is public). Never put secrets, customer deta
   whose content is kept in the database, not on the web host).
 - Supabase project "Call-Coach-CA": database, sign-in, server functions (`supabase/functions`), scheduled jobs.
   Every database change is also saved as a file in `supabase/migrations`.
+  `config.js` makes every browser call to a server function run in the database's region (us-east-2), so staff
+  overseas are not slowed by functions running far from the database. Keep new function calls on `fetch` or
+  `functions.invoke` so they pick this up.
+- Work orders arrive by email: server function `work-order-collect` checks the office inboxes every 10 minutes and
+  saves drafts for the office to review. It opens only mail from the general sender list and from companies on the
+  Settings company list with auto-import on; a company with auto-import off is never opened. Each import is matched
+  to a company by name or other names and checked against the zone map (`work_orders.zone_check`): manufacturer
+  warranty jobs only inside the "Manufacturer warranty area", others anywhere in the "Full Service Area".
 - Housecall Pro is still the source of truth for jobs and customers. The Jobs page is a read-only copy,
   refreshed every 10 minutes (hourly for the last 60 days). The only write-back is the End of day report: it adds
   each technician's job notes to the job in Housecall Pro (server function `eod-send`). Nothing else writes back yet.
@@ -66,7 +74,9 @@ This file is public (the repository is public). Never put secrets, customer deta
 ## Layout rules
 
 - One menu on every page (`shell.js`): left side on desktop, bottom bar on phones with at most five items. The
-  standard order is the same for everyone. Each person can reorder their own menu in Settings, under My menu;
+  standard order is the same for everyone, except technicians: they get "My day" (Home, Schedule, Parts desk,
+  End of day, which are also their phone bar) and then "More" for the rest. Home is their Tech Home: today's
+  visits, the End of day status and their parts. Each person can reorder their own menu in Settings, under My menu;
   that order is kept on the device and never changes which pages a role can open.
 - Settings in one place, split into "My account" and "Company settings" (admins).
 - Each role sees only what it can use, and the database enforces the same thing.
