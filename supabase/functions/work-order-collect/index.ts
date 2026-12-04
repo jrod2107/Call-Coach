@@ -329,9 +329,9 @@ Deno.serve(async (req: Request) => {
      try {
       const wmKey = `watermark:${box}`;
       const since = cfg[wmKey] || cfg.start_at || new Date().toISOString();
-      const list = await graph(token, `users/${enc(box)}/messages?$select=id,internetMessageId,from,subject,receivedDateTime,hasAttachments,isDraft` +
+      const page = await graph(token, `users/${enc(box)}/messages?$select=id,internetMessageId,from,subject,receivedDateTime,hasAttachments,isDraft` +
         `&$filter=${enc(`receivedDateTime ge ${since}`)}&$orderby=${enc("receivedDateTime asc")}&$top=50`);
-      const msgs = (list.value as Row[]) || [];
+      const msgs = (page.value as Row[]) || [];
       let wm = since, stopped = false;
       for (const g of msgs) {
         seen++;
