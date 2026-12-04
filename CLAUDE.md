@@ -69,7 +69,9 @@ This file is public (the repository is public). Never put secrets, customer deta
 ## Layout rules
 
 - One menu on every page (`shell.js`): left side on desktop, bottom bar on phones with at most five items. The
-  standard order is the same for everyone. Each person can reorder their own menu in Settings, under My menu;
+  standard order is the same for everyone, except technicians: they get "My day" (Home, Schedule, Parts desk,
+  End of day, which are also their phone bar) and then "More" for the rest. Home is their Tech Home: today's
+  visits, the End of day status and their parts. Each person can reorder their own menu in Settings, under My menu;
   that order is kept on the device and never changes which pages a role can open.
 - Settings in one place, split into "My account" and "Company settings" (admins).
 - Each role sees only what it can use, and the database enforces the same thing.

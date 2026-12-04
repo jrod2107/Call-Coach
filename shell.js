@@ -32,6 +32,10 @@
     {k:'parts',label:'Parts desk',href:'parts/',roles:['admin','csr','tech'],group:'Parts',icon:'<path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>'},
     {k:'stock',label:'Stock',href:'stock/',roles:['admin','csr','tech','stock'],icon:'<path d="M4 4v16M20 4v16M4 10h16M4 16h16"/><rect x="7" y="6" width="4" height="4"/><rect x="13" y="12" width="4" height="4"/>'}
   ];
+  /* Technicians get a shorter standard order: the four pages they use every day first (these are also the phone
+     bar), then everything else under "More". This only changes the order, never which pages a role can open. */
+  const TECH_ORDER=['home','schedule','parts','eod','jobs','triage','pricing','zones','stock'];
+  const TECH_GROUP={home:'My day',jobs:'More'};
   const SETTINGS={k:'settings',label:'Settings',href:'settings/',roles:['admin','csr','tech','stock'],icon:'<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>'};
   const MORE='<path d="M4 7h16M4 12h16M4 17h16"/>';
   const ROLE={admin:'Admin',manager:'Manager',partslead:'Parts lead',csr:'Office',senior:'Senior technician',tech:'Technician',stock:'Stock helper'};
@@ -90,7 +94,8 @@
   }
   /* Pages this role can open, in this person's order. Pages missing from a saved order keep their standard place at the end. */
   function mine(){
-    const items=NAV.filter(n=>n.roles.includes(user.role)),o=saved();
+    let items=NAV.filter(n=>n.roles.includes(user.role));const o=saved();
+    if(user.role==='tech'){const at=n=>{const i=TECH_ORDER.indexOf(n.k);return i<0?1e3+NAV.indexOf(n):i};items=items.slice().sort((a,b)=>at(a)-at(b))}
     if(!o)return {items,custom:false};
     const at=n=>{const i=o.indexOf(n.k);return i<0?1e3+NAV.indexOf(n):i};
     return {items:items.slice().sort((a,b)=>at(a)-at(b)),custom:true};
@@ -101,7 +106,8 @@
     const can=n=>n.roles.includes(user.role),m=mine(),items=m.items;
     let h='';
     /* Section headings only make sense in the standard order. */
-    for(const n of items){if(n.group&&!m.custom)h+=`<div class="as-group">${n.group}</div>`;h+=link(n,'as-item')}
+    const head=n=>user.role==='tech'?TECH_GROUP[n.k]:n.group;
+    for(const n of items){if(head(n)&&!m.custom)h+=`<div class="as-group">${head(n)}</div>`;h+=link(n,'as-item')}
     side.innerHTML=`<a class="as-brand" href="${base}home/"><span class="as-logo">CA</span>City Appliance</a>
       <nav class="as-nav" aria-label="Pages">${h}</nav>
       <div class="as-foot">${can(SETTINGS)?link(SETTINGS,'as-item'):''}
