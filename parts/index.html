@@ -112,7 +112,7 @@ const TABS=[['need','Need to order',['need_to_order']],['ordered','On order',['o
   ['received','Received',['received']],['labels','Labels to print',[],()=>false],['triage','Triage to decide',[],p=>!!triageDue(p)],['returns','Returns awaiting credit',['returned']],['done','Finished',['installed','credited','cancelled','stocked']]];
 const LABEL={need_to_order:'Need to order',ordered:'Ordered',backordered:'Backordered, no ETA',shipped:'Shipped',received:'Received',installed:'Installed',returned:'Not used, awaiting credit',credited:'Credit received',cancelled:'Cancelled',stocked:'Moved to stock'};
 const TONE={need_to_order:'warn',ordered:'info',backordered:'bad',shipped:'info',received:'good',returned:'warn'};
-const S={session:null,me:null,parts:[],vendors:[],locs:[],tab:'need',q:'',loading:false,err:'',dlg:null,req:null,events:[],pick:{}};
+const S={session:null,me:null,parts:[],vendors:[],locs:[],tab:'need',q:'',loading:false,err:'',dlg:null,req:null,events:[],pick:{},link:null};
 const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
 const mgr=()=>!!S.me&&(S.me.role==='admin'||(S.me.role==='csr'&&!!S.me.manager));
 /* Parts lead: an office account with profiles.parts_lead. It can cancel a part; vendors and deleting stay with managers. */
@@ -148,7 +148,9 @@ const locName=id=>((S.locs||[]).find(l=>l.id===id)||{}).name||'';
 async function upd(id,patch,msg){
   const {error}=await SB.from('parts').update(patch).eq('id',id);
   if(error){toast(error.message,true);return false}
-  if(msg)toast(msg);await load();return true;
+  if(msg)toast(msg);await load();
+  if(S.dlg&&S.dlg.type==='part'&&S.dlg.id===id&&'status' in patch)refreshEvents(id);
+  return true;
 }
 /* Housecall Pro, read-only: the same function the intake tool uses. Office roles only. */
 async function hcp(action,payload){
@@ -257,6 +259,8 @@ function dPart(p){
     ${f('Shelf or bin','bin')}
     <label class="row fld wide" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="pf-triage" ${p.triage?'checked':''} ${ro} style="width:auto"><span>Triage part: an extra ordered in case it is needed. Return it if it is not used.</span></label>
     <label class="fld wide"><span>Notes</span><textarea id="pf-notes">${esc(p.notes)}</textarea></label></div>
+   ${p.status==='received'?`<div class="row"><button class="primary" data-a="installed" data-id="${p.id}">Mark installed</button><button data-a="notused" data-id="${p.id}">Not used</button></div>`:''}
+   ${o?dStatus(p)+dLink(p):''}
    ${JOB_OPEN.includes(p.status)?(()=>{const sib=jobParts(p.job_number).filter(x=>x.id!==p.id),rule=jobRule(p.job_number);
      return `<div><h3>Parts on job #${esc(p.job_number)}</h3>
       ${sib.length?`<ul class="hist">${sib.map(x=>`<li><button class="ghost small mono" data-a="opensib" data-id="${x.id}">${esc(x.tag)}</button> · <span class="mono">${esc(x.part_number)}</span> ${esc(x.description)} ${pill(LABEL[x.status],TONE[x.status])}${x.vendors?' · '+esc(vname(x)):''}</li>`).join('')}</ul>
@@ -267,6 +271,46 @@ function dPart(p){
   </div>
   <div class="dfoot">${lead()&&!['cancelled','credited','installed','stocked'].includes(p.status)?`<button class="ghost" data-a="cancel" data-id="${p.id}">Cancel this part</button>`:''}<span class="grow"></span>
    <button data-a="print" data-id="${p.id}">Print tag</button>${o&&p.status==='received'?`<button data-a="tolabels" data-id="${p.id}">${p.label_printed_at?'Print label again':'Print label'}</button>`:''}<button class="primary" data-a="save" data-id="${p.id}">Save</button></div>`}
+/* Office can put a part at any step, forward or back, for when the buttons did not keep up with what happened.
+   The database allows office staff to change status; cancelling stays with the parts lead (own button), and
+   "Moved to stock" goes through Keep as stock so its stock tags are made. Every change lands in History. */
+const STEPS=['need_to_order','ordered','backordered','shipped','received','installed','returned','credited'];
+function dStatus(p){
+  if(p.status==='stocked')return `<div><h3>Status</h3><p class="muted" style="margin:4px 0">This part was moved to stock. Change it on the Stock page.</p></div>`;
+  const list=STEPS.includes(p.status)?STEPS:[p.status,...STEPS];
+  return `<div><h3>Status</h3><div class="row" style="margin-top:6px;align-items:flex-end;flex-wrap:wrap">
+    <label class="fld" style="flex:1;min-width:200px"><span>Move this part to</span><select id="pf-status">${list.map(s=>`<option value="${s}" ${s===p.status?'selected':''}>${esc(LABEL[s])}${s===p.status?' (now)':''}</option>`).join('')}</select></label>
+    <button data-a="setstatus" data-id="${p.id}">Change status</button></div>
+    <p class="muted" style="margin:4px 0">Use this when a part's real step got skipped or set by mistake. The change shows in History.</p></div>`}
+/* Linking: a part entered on the wrong job, or on its own when it belongs with others, is moved onto the right
+   job. It takes that job's number, Housecall Pro link, customer and booking rule, so it groups with the job's
+   other parts. A PO already sent to the vendor is left as it is. Technicians cannot do this (database rule). */
+const normName=n=>String(n||'').trim().toLowerCase().replace(/\s+/g,' ');
+function jobsFromParts(list,skip){const m=new Map();
+  list.forEach(x=>{const k=String(x.job_number||'').trim();if(!k||k===skip)return;
+    const h=m.get(k)||{job_number:k,hcp_job_id:null,customer_name:'',appliance:'',n:0,tags:[]};
+    h.hcp_job_id=h.hcp_job_id||x.hcp_job_id||null;h.customer_name=h.customer_name||x.customer_name||'';h.appliance=h.appliance||x.appliance||'';
+    if(JOB_OPEN.includes(x.status)){h.n++;h.tags.push(x.tag)}m.set(k,h)});
+  return [...m.values()]}
+const hitNote=h=>h.n?`${h.n} open part${h.n===1?'':'s'} on the desk (${h.tags.slice(0,3).join(', ')}${h.tags.length>3?'…':''})`:(h.note||'No open parts yet');
+function dLink(p){
+  const L=S.link&&S.link.id===p.id?S.link:{q:'',hits:null,msg:''},k=String(p.job_number||'').trim(),cn=normName(p.customer_name);
+  const near=cn?jobsFromParts(S.parts.filter(x=>x.id!==p.id&&JOB_OPEN.includes(x.status)&&normName(x.customer_name)===cn),k):[];
+  const hitBtn=(h,i,src)=>`<button class="hit" data-a="lpick" data-src="${src}" data-i="${i}"><b>Move to job #${esc(h.job_number)}</b> ${esc(h.customer_name)}<br><span class="muted">${esc(hitNote(h))}</span></button>`;
+  return `<div><h3>Job</h3><p style="margin:4px 0">On job <b>#${esc(k)}</b>${p.customer_name?' for '+esc(p.customer_name):''}.</p>
+    ${near.length?`<div class="notice" style="margin:6px 0"><b>Same customer, different job number.</b> If this part belongs with them, move it there.</div><div class="hits">${near.map((h,i)=>hitBtn(h,i,'near')).join('')}</div>`:''}
+    <label class="fld" style="margin-top:8px"><span>Move this part to another job</span></label>
+    <div class="row"><input id="pf-lq" value="${esc(L.q)}" placeholder="Job number, customer or part tag" style="flex:1" aria-label="Find the job to move this part to"><button data-a="lsearch" data-id="${p.id}">${L.busy?'Searching…':'Search'}</button></div>
+    ${L.msg?`<div class="notice">${esc(L.msg)}</div>`:''}
+    ${L.hits&&L.hits.length?`<div class="hits" style="margin-top:8px">${L.hits.map((h,i)=>hitBtn(h,i,'hits')).join('')}</div>`:''}</div>`}
+async function linkTo(p,h){
+  const jn=h.job_number,others=jobParts(jn).filter(x=>x.id!==p.id),patch={job_number:jn,hcp_job_id:h.hcp_job_id||null};
+  if(h.customer_name)patch.customer_name=h.customer_name;
+  if(!String(p.appliance||'').trim()&&h.appliance)patch.appliance=h.appliance;
+  if(others.length)patch.job_rule=jobRule(jn)||null;
+  const msg=`${p.tag} moved to job #${jn}.`+(others.length?` That job now has ${others.length+1} open parts.`:'')+(p.po_number?` Its PO stays ${p.po_number}.`:'');
+  if(await upd(p.id,patch,msg)){S.link=null;renderDlg()}
+}
 /* Job lookup for the request form: the Hub's own copy of Housecall Pro jobs. The database decides which jobs
    each person sees (office: all; technicians: their own jobs from 2 days ago to 5 days ahead; senior: all),
    and only after the 6-digit code. No phone numbers or addresses are read here. */
@@ -348,7 +392,9 @@ function renderDlg(){
 }
 function closeDlg(){S.dlg=null;S.req=null;const d=$('dlg');if(d.open)d.close()}
 async function openPart(id){
-  S.dlg={type:'part',id};S.events=[];renderDlg();
+  S.dlg={type:'part',id};S.events=[];S.link=null;renderDlg();refreshEvents(id);
+}
+async function refreshEvents(id){
   const {data}=await SB.from('part_events').select('*').eq('part_id',id).order('at');
   if(S.dlg&&S.dlg.id===id){S.events=data||[];renderDlg()}
 }
@@ -379,6 +425,34 @@ const A={
   backorder:async d=>{const p=part(d.id);await upd(p.id,p.status==='backordered'?{status:'ordered'}:{status:'backordered',eta:null},p.status==='backordered'?'Back to ordered. Add the new ETA on the part.':'Marked backordered with no ETA.')},
   receive:async d=>{const p=part(d.id),rd=p.vendors&&p.vendors.return_days;
     if(await upd(p.id,{status:'received',received_on:today(),return_by:rd!=null?addDays(today(),rd):null},`Received ${p.tag}. Print its tag and put it with job #${p.job_number}.`)){S.tab='received';render();openPart(p.id)}},
+  setstatus:async d=>{const p=part(d.id),el=$('pf-status'),to=el&&el.value;if(!p||!to||to===p.status){toast('Pick a different status first.',true);return}
+    const t=today(),patch={status:to};
+    if(['ordered','backordered','shipped','received','installed','returned','credited'].includes(to)&&!p.ordered_on&&p.status==='need_to_order')patch.ordered_on=t;
+    if(to==='received'&&!p.received_on){const rd=p.vendors&&p.vendors.return_days;patch.received_on=t;if(!p.return_by&&rd!=null)patch.return_by=addDays(t,rd)}
+    if(to==='installed'&&!p.installed_on)patch.installed_on=t;
+    if(to==='returned'&&!p.returned_on)patch.returned_on=t;
+    if(to==='credited'&&!p.credited_on)patch.credited_on=t;
+    if(to==='backordered')patch.eta=null;
+    const tab=(TABS.find(x=>x[2].includes(to))||[])[0];
+    if(await upd(p.id,patch,`${p.tag} moved to ${LABEL[to]}.`+(tab?` It is under ${TABS.find(x=>x[0]===tab)[1]}.`:''))&&tab){S.tab=tab;render()}},
+  lsearch:async d=>{const p=part(d.id),q=(($('pf-lq')||{}).value||'').trim(),L=S.link={id:p.id,q,hits:null,msg:'',busy:false};
+    if(q.length<2){L.msg='Type at least two letters or digits.';renderDlg();return}
+    const lq=q.toLowerCase(),k=String(p.job_number||'').trim();
+    const local=jobsFromParts(S.parts.filter(x=>x.id!==p.id&&[x.job_number,x.customer_name,x.tag].some(v=>String(v||'').toLowerCase().includes(lq))),k);
+    L.busy=true;renderDlg();
+    const safe=q.replace(/[,()%*\\]/g,' ').trim();
+    const {data,error}=await SB.from('jobs').select(JOB_COLS).is('deleted_at',null).or(`job_number.ilike.%${safe}%,customer_name.ilike.%${safe}%,city.ilike.%${safe}%`).order('scheduled_start',{ascending:false,nullsFirst:false}).limit(20);
+    if(S.link!==L)return;L.busy=false;
+    const seen=new Set(local.map(h=>h.job_number)),fromJobs=(data||[]).filter(j=>j.job_number&&String(j.job_number).trim()!==k&&!seen.has(String(j.job_number).trim()))
+      .map(j=>({job_number:String(j.job_number).trim(),hcp_job_id:j.hcp_job_id||null,customer_name:j.customer_name||'',appliance:cleanApp(j.description),n:0,tags:[],
+        note:[j.city,j.scheduled_start?jobDay(j.scheduled_start):j.work_status].filter(Boolean).join(' · ')}));
+    L.hits=[...local,...fromJobs].slice(0,20);
+    if(!L.hits.length)L.msg=error?'Job search failed: '+error.message:'No other job found. Check the job number in Housecall Pro.';
+    else if(error)L.msg='Showing parts on the desk only. Job search failed: '+error.message;
+    renderDlg()},
+  lpick:async d=>{const p=part(S.dlg&&S.dlg.id);if(!p)return;
+    const list=d.src==='near'?jobsFromParts(S.parts.filter(x=>x.id!==p.id&&JOB_OPEN.includes(x.status)&&normName(x.customer_name)===normName(p.customer_name)),String(p.job_number||'').trim()):(S.link&&S.link.hits)||[];
+    const h=list[+d.i];if(h)await linkTo(p,h)},
   installed:async d=>{const p=part(d.id);await upd(p.id,{status:'installed',installed_on:today()},`${p.tag} installed. Parts warranty runs to ${fmtDate(addDays(today(),365))}.`)},
   notused:async d=>{const p=part(d.id);await upd(p.id,{status:'returned',returned_on:today()},`${p.tag} marked not used. It stays under Returns until the credit comes back.`)},
   credit:async d=>{const p=part(d.id);await upd(p.id,{status:'credited',credited_on:today()},`Credit recorded for ${p.tag}.`)},
@@ -456,7 +530,7 @@ document.addEventListener('change',async e=>{const el=e.target;
   if(el.dataset.vendor){const k=el.dataset.k,val=k==='return_days'?(el.value===''?null:Math.max(0,parseInt(el.value,10)||0)):(el.value.trim()||null);
     const {error}=await SB.from('vendors').update({[k]:val}).eq('id',el.dataset.vendor);
     if(error)toast(error.message,true);else{const v=S.vendors.find(x=>x.id===el.dataset.vendor);if(v)v[k]=val;toast('Saved.')}}});
-document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='rq-hq'){e.preventDefault();A.hsearch()}if(e.key==='Enter'&&e.target.id==='rq-jq'){e.preventDefault();A.jsearch()}});
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='rq-hq'){e.preventDefault();A.hsearch()}if(e.key==='Enter'&&e.target.id==='rq-jq'){e.preventDefault();A.jsearch()}if(e.key==='Enter'&&e.target.id==='pf-lq'&&S.dlg){e.preventDefault();A.lsearch({id:S.dlg.id})}});
 document.addEventListener('submit',async e=>{if(e.target.id!=='login')return;e.preventDefault();
   const msg=$('lgMsg');msg.textContent='Signing in…';
   const {data,error}=await Auth.signIn($('lgEmail').value,$('lgPass').value);
