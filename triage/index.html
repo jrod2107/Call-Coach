@@ -101,7 +101,7 @@ const DEMO=['localhost','127.0.0.1'].includes(location.hostname)&&/[?&]demo=1/.t
 const SB=DEMO?null:Auth.client();
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const TZ='America/Chicago',AHEAD_DAYS=14,PART_OPEN=['need_to_order','ordered','backordered','shipped','received'];
+const TZ='America/Chicago',AHEAD_DAYS=14,PART_OPEN=['need_to_order','ordered','backordered','shipped','ready_for_pickup','received'];
 const fmtWhen=iso=>iso?new Date(iso).toLocaleString('en-US',{timeZone:TZ,weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'Not scheduled';
 const fmtTime=iso=>new Date(iso).toLocaleString('en-US',{timeZone:TZ,month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
 const cut=(s,n)=>{s=String(s||'').replace(/\s+/g,' ').trim();return s.length>n?s.slice(0,n-1)+'…':s};

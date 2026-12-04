@@ -111,7 +111,7 @@ async function loadTriage(){
     const pay=await SB.from('jobs').select('id',{count:'exact',head:true}).is('deleted_at',null).is('canceled_at',null)
       .in('work_status',['needs scheduling','scheduled']).contains('tags',['Awaiting prepayment']);
     const [t,s,dp]=await Promise.all([SB.from('job_triage').select('job_id,status,model,parts_call').limit(2000),SB.from('job_triage_parts').select('job_id').eq('status','suggested').limit(2000),
-      SB.from('parts').select('job_number').in('status',['need_to_order','ordered','backordered','shipped','received']).limit(2000)]);
+      SB.from('parts').select('job_number').in('status',['need_to_order','ordered','backordered','shipped','ready_for_pickup','received']).limit(2000)]);
     if(t.error)return;   /* triage is not switched on yet */
     const done=new Set((t.data||[]).filter(x=>x.status==='triaged').map(x=>x.job_id)),tri=new Map((t.data||[]).map(x=>[x.job_id,x])),
       /* no model number on file, visit more than 24 hours away, and not triaged as 'no parts needed': worth a call */
@@ -161,7 +161,7 @@ function vAttention(){
   return vTriage()+`<h3>Your parts</h3><div class="grid">
     ${stat(n(p=>p.status==='received'),'Parts in and ready for a job','good','../parts/')}
     ${stat(n(p=>mine(p)&&p.status==='need_to_order'),'Your requests waiting to be ordered','warn','../parts/')}
-    ${stat(n(p=>mine(p)&&['ordered','backordered','shipped'].includes(p.status)),'Your requests on the way','','../parts/')}</div>`;
+    ${stat(n(p=>mine(p)&&['ordered','backordered','shipped','ready_for_pickup'].includes(p.status)),'Your requests on the way','','../parts/')}</div>`;
 }
 /* Team and access, the intake "Other" lists and the rest of the company settings live on the Settings page. */
 function vHome(){
