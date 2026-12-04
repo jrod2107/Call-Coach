@@ -158,7 +158,7 @@ async function load(){
 }
 /* Loaded after the schedule so the page shows fast: jobs left open in Housecall Pro after their visit date
    (the clean-up list), and the open parts for each job so the schedule can show whether a job is waiting on parts. */
-const PART_OPEN=['need_to_order','ordered','backordered','shipped','received'];
+const PART_OPEN=['need_to_order','ordered','backordered','shipped','ready_for_pickup','received'];
 /* The clean-up list starts here. Older jobs are in the copy and searchable, but are left for a later pass.
    Housecall Pro changes to jobs from the last 60 days come over hourly; older ones need a re-import. */
 const CLEAN_FROM='2026-11-01';
