@@ -114,7 +114,7 @@ const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;'
 const money=n=>n==null||n===''?'':'$'+Number(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
 const today=()=>new Date().toLocaleDateString('en-CA');
 const fmtDate=iso=>iso?new Date(String(iso).slice(0,10)+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):'';
-const fmtWhen=iso=>iso?new Date(iso).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'';
+const fmtWhen=iso=>iso?new Date(iso).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/Chicago'}):'';
 const daysSince=iso=>Math.max(0,Math.round((new Date(today()+'T12:00:00')-new Date(String(iso).slice(0,10)+'T12:00:00'))/864e5));
 const numOrNull=v=>{v=String(v==null?'':v).trim();if(v==='')return null;const n=Number(v);return isFinite(n)&&n>=0?n:null};
 const digits=s=>String(s||'').replace(/\D/g,'').slice(-10);
@@ -132,10 +132,13 @@ const TABS=[
   ['portal','Portal to update',w=>!!w.portal_note&&!w.portal_updated&&['booked','done'].includes(w.status)],
   ['unpaid','Invoiced, not paid',w=>w.status!=='cancelled'&&w.invoice_sent_on&&!w.paid_on],
   ['paid','Paid',w=>!!w.paid_on],
-  ['closed','Cancelled',w=>w.status==='cancelled']];
+  ['closed','Closed or cancelled',w=>w.status==='cancelled'||(w.status==='done'&&!w.invoice_sent_on)]];
 const BLANK={source_kind:'property_manager',source_name:'',source_ref:'',received_via:'email',received_on:'',portal_note:'',contact_name:'',contact_phone:'',contact_phone2:'',contact_email:'',
   street:'',unit:'',city:'',zip:'',appliance:'',issue:'',original_text:'',nte:'',notes:'',approval:'not_needed',approval_amount:'',invoice_number:'',invoice_amount:'',invoice_sent_on:'',paid_on:'',portal_updated:false,hcp_job_number:''};
-const S={session:null,me:null,rows:[],last:{},intakes:[],tab:'tobook',q:'',loading:false,err:'',dlg:null,edit:null,events:[],files:[],evnote:'',busy:false,imp:{busy:false,msg:'',tone:'',file:null},mail:{errs:[],busy:false,msg:''},procs:[],procEdit:null,hj:{q:'',busy:false,msg:'',custs:null,jobs:null,pick:null,ack:false}};
+const S={session:null,me:null,rows:[],last:{},intakes:[],tab:'tobook',q:'',loading:false,err:'',dlg:null,edit:null,events:[],files:[],evnote:'',busy:false,imp:{busy:false,msg:'',tone:'',file:null},mail:{errs:[],busy:false,msg:''},procs:[],procEdit:null,hj:{q:'',busy:false,msg:'',hits:null,hcp:false,custs:null,jobs:null,pick:null,ack:false},recent:[]};
+const freshHj=()=>({q:'',busy:false,msg:'',hits:null,hcp:false,custs:null,jobs:null,pick:null,ack:false});
+const STATUS={new:'Not contacted yet',contacting:'Trying to reach them',booked:'Booked',done:'Closed',cancelled:'Cancelled'};
+const JOB_COLS='hcp_job_id,job_number,customer_name,city,zip,description,scheduled_start,work_status,hcp_created_at,canceled_at';
 const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
 const wo=id=>S.rows.find(w=>w.id===id);
 const pill=(l,t)=>`<span class="pill ${t||''}">${esc(l)}</span>`;
@@ -163,6 +166,12 @@ async function load(){
   const me=await SB.from('work_order_mail').select('subject,received_at').eq('outcome','error').gte('attempts',3).gte('created_at',new Date(Date.now()-7*864e5).toISOString()).order('received_at');
   S.mail.errs=me.error?[]:(me.data||[]);
   const pr=await SB.from('work_order_source_processes').select('id,name,process').order('name');
+  /* Jobs from the Hub's copy of Housecall Pro, to spot work orders whose job is already booked. */
+  const open=(w.data||[]).filter(x=>['new','contacting'].includes(x.status)&&!x.hcp_job_number);
+  if(open.length){const first=open.map(x=>x.received_on||String(x.created_at).slice(0,10)).sort()[0];
+    const from=new Date(new Date(first+'T12:00:00Z').getTime()-30*864e5).toISOString();
+    const rj=await SB.from('jobs').select(JOB_COLS).is('deleted_at',null).is('canceled_at',null).gte('hcp_created_at',from).order('hcp_created_at',{ascending:false}).limit(3000);
+    S.recent=rj.error?[]:(rj.data||[])}else S.recent=[];
   S.procs=pr.error?[]:(pr.data||[]);
   const bad=[w,e,i].find(r=>r.error);
   if(bad)S.err=bad.error.message;else{S.err='';S.rows=w.data||[];S.intakes=i.data||[];S.last={};for(const ev of (e.data||[]))if(!S.last[ev.work_order_id])S.last[ev.work_order_id]=ev}
@@ -194,11 +203,27 @@ function vLogin(){return Auth.loginForm('City Appliance Work Orders')}
 function vWaiting(){return `<div class="card"><h2>Office only</h2>
   <p>You are signed in as ${esc(S.me.email||'')}. Work orders hold customer and tenant details, so only office accounts can open them.</p>
   <a class="btn" href="../home/" style="text-align:center;text-decoration:none">Back to Home</a><button data-a="signout">Sign out</button></div>`}
+/* A work order "may already be booked" when a job in the Hub's copy was created from 30 days before the work order
+   arrived, shares a name with the contact (last name first, then first name, since jobs are often saved under a first
+   name only), and is in the same zip code or city. Jobs already linked to
+   another work order are left out. The office still checks and confirms before linking. */
+const words=s=>String(s||'').toLowerCase().replace(/[^a-z0-9 ]+/g,' ').split(/\s+/).filter(t=>t.length>=3);
+function jobMatches(w){
+  const nm=words(w.contact_name);if(!nm.length||!S.recent.length)return[];
+  const last=nm[nm.length-1],used=new Set(S.rows.filter(x=>x.id!==w.id&&x.hcp_job_number).map(x=>String(x.hcp_job_number)));
+  const since=new Date(new Date((w.received_on||String(w.created_at).slice(0,10))+'T12:00:00Z').getTime()-30*864e5).toISOString();
+  const zip=String(w.zip||'').slice(0,5),city=String(w.city||'').trim().toLowerCase();
+  const hit=j=>{const cw=words(j.customer_name);return cw.includes(last)?2:nm.some(t=>cw.includes(t))?1:0};
+  return S.recent.filter(j=>j.job_number&&!used.has(String(j.job_number))&&(j.hcp_created_at||'')>=since&&hit(j)
+    &&((zip&&String(j.zip||'').slice(0,5)===zip)||(city&&String(j.city||'').trim().toLowerCase()===city))).sort((x,y)=>hit(y)-hit(x)).slice(0,3)}
+const jobWhen=j=>j.scheduled_start?fmtWhen(j.scheduled_start):'not scheduled';
+const jobLine=j=>[j.customer_name,j.city,String(j.description||'').slice(0,70),jobWhen(j),j.work_status?String(j.work_status).replace(/_/g,' '):''].filter(Boolean).map(esc).join(' · ');
 function stageCell(w){
   const out=[];
   if(w.status==='draft')out.push(pill('Needs review','warn'));
   if(w.status==='new')out.push(pill('Not contacted yet','warn'));
   if(w.status==='contacting')out.push(pill('Trying to reach them','info'));
+  if(['new','contacting'].includes(w.status)&&!w.hcp_job_number){const m=jobMatches(w)[0];if(m)out.push(pill('May already be booked: job #'+m.job_number,'info'))}
   if(w.status==='booked')out.push(pill('Booked'+(w.hcp_job_number?' · job #'+w.hcp_job_number:''),'good'));
   if(w.status==='done')out.push(pill('Closed',''));
   if(w.status==='cancelled')out.push(pill('Cancelled',''));
@@ -291,24 +316,30 @@ function bookSection(w){
 }
 /* Office accounts: the job was already booked in Housecall Pro before this work order arrived. Find it and link it, no intake.
    They must tick an acknowledgement first. The database refuses this for non-office accounts (work_orders_guard_no_intake). */
-function existingJob(w){const h=S.hj,when=j=>{const t=j.schedule&&j.schedule.scheduled_start;return t?fmtWhen(t):'not scheduled'};
-  if(h.pick){const j=h.pick;return `<h3 style="margin-top:14px">Already booked in Housecall Pro?</h3>
-    <div class="notice" style="margin-top:8px"><b>Confirm: link ${esc(w.ref)} to job #${esc(j.invoice_number||'')}</b>
-     <div style="margin-top:4px">${esc(String(j.description||'No description').slice(0,120))} · ${esc(when(j))}${j.work_status?' · '+esc(String(j.work_status)):''}</div>
+function existingJob(w){const h=S.hj;
+  if(h.pick){const j=h.pick;return `<h3 id="hjbox" style="margin-top:14px">Already booked in Housecall Pro?</h3>
+    <div class="notice" style="margin-top:8px"><b>Confirm: link ${esc(w.ref)} to job #${esc(j.job_number||'')}</b>
+     <div style="margin-top:4px">${jobLine(j)||'No details'}</div>
      <label class="row" style="margin-top:10px;align-items:flex-start;gap:8px;flex-wrap:nowrap"><input type="checkbox" id="hjack" data-hjack="1" ${h.ack?'checked':''} style="width:auto;margin-top:3px">
       <span>I understand that work orders are booked through the intake guide so nothing is missed. This job was already booked in Housecall Pro before this work order arrived, so no intake is needed for it.</span></label>
-     <div class="row" style="margin-top:10px"><button class="primary" data-a="hjlink" data-id="${w.id}" ${h.ack?'':'disabled style="opacity:.4;cursor:not-allowed"'}>${S.busy?'Linking…':'Link to job #'+esc(j.invoice_number||'')}</button>
+     <div class="row" style="margin-top:10px"><button class="primary" data-a="hjlink" data-id="${w.id}" ${h.ack?'':'disabled style="opacity:.4;cursor:not-allowed"'}>${S.busy?'Linking…':'Link to job #'+esc(j.job_number||'')}</button>
       <button data-a="hjback">Pick a different job</button><span class="grow"></span>
       <a class="btn" href="../intake/?wo=${w.id}" target="_blank" rel="noopener" style="text-decoration:none">Not booked yet: start the intake</a></div></div>`}
   return existingJobSearch(w)}
-function existingJobSearch(w){const h=S.hj,when=j=>{const t=j.schedule&&j.schedule.scheduled_start;return t?fmtWhen(t):'not scheduled'};
-  return `<h3 style="margin-top:14px">Already booked in Housecall Pro?</h3>
+function existingJobSearch(w){const h=S.hj;
+  const hcpBox=h.hcp?`<div style="margin-top:10px"><p class="muted" style="margin:6px 0">Search Housecall Pro directly. Use this for a job booked in the last few minutes, before the Hub's copy caught up.</p>
+    <div class="row" style="margin:8px 0"><label class="fld" style="flex:1;min-width:200px"><span>Customer name, phone or address</span><input id="hjhq" value="${esc(h.hq||w.contact_name||'')}"></label>
+     <button class="small" data-a="hjsearch" style="align-self:flex-end">${h.busy?'Searching…':'Search Housecall Pro'}</button></div>
+    ${h.jobs?(h.jobs.length?`<div class="hits">${h.jobs.slice(0,10).map((j,i)=>`<button class="hit" data-a="hjjob" data-i="${i}"><b class="mono">#${esc(j.invoice_number||'')}</b> · ${esc(String(j.description||'No description').slice(0,70))} · ${esc(j.schedule&&j.schedule.scheduled_start?fmtWhen(j.schedule.scheduled_start):'not scheduled')}${j.work_status?' · '+esc(String(j.work_status)):''}</button>`).join('')}</div>`:'<p class="muted" style="margin:6px 0">That customer has no jobs.</p>')
+     :h.custs?(h.custs.length?`<div class="hits">${h.custs.map((c,i)=>`<button class="hit" data-a="hjcust" data-i="${i}"><b>${esc([c.first_name,c.last_name].filter(Boolean).join(' ')||c.company||'No name')}</b>${c.company&&(c.first_name||c.last_name)?' · '+esc(c.company):''}${c.mobile_number?' · '+esc(c.mobile_number):''}</button>`).join('')}</div>`:'<p class="muted" style="margin:6px 0">No customers found. Try the phone number or the street.</p>'):''}</div>`
+    :`<p style="margin:8px 0 0"><button class="ghost small" data-a="hjhcp">Not in the list? Search Housecall Pro directly</button></p>`;
+  return `<h3 id="hjbox" style="margin-top:14px">Already booked in Housecall Pro?</h3>
     <p class="muted" style="margin:6px 0">If this job was on the schedule before the work order arrived, find it and link it. Use this only for jobs that are already booked: new ones go through the intake guide.</p>
-    <div class="row" style="margin:8px 0"><input id="hjq" value="${esc(h.q||w.contact_name||'')}" placeholder="Customer name, phone or address" aria-label="Search Housecall Pro" style="flex:1;min-width:200px">
-     <button class="small" data-a="hjsearch">${h.busy?'Searching…':'Search Housecall Pro'}</button></div>
+    <div class="row" style="margin:8px 0"><label class="fld" style="flex:1;min-width:200px"><span>Job number, customer or city</span><input id="hjq" value="${esc(h.q||(words(w.contact_name).pop()||''))}"></label>
+     <button class="small" data-a="hjfind" style="align-self:flex-end">${h.busy&&!h.hcp?'Searching…':'Find the job'}</button></div>
     ${h.msg?`<p class="muted" style="margin:6px 0">${esc(h.msg)}</p>`:''}
-    ${h.jobs?(h.jobs.length?`<div class="hits">${h.jobs.slice(0,10).map((j,i)=>`<button class="hit" data-a="hjjob" data-i="${i}" data-id="${w.id}"><b class="mono">#${esc(j.invoice_number||'')}</b> · ${esc(String(j.description||'No description').slice(0,70))} · ${esc(when(j))}${j.work_status?' · '+esc(String(j.work_status)):''}</button>`).join('')}</div>`:'<p class="muted" style="margin:6px 0">That customer has no jobs.</p>')
-     :h.custs?(h.custs.length?`<div class="hits">${h.custs.map((c,i)=>`<button class="hit" data-a="hjcust" data-i="${i}"><b>${esc([c.first_name,c.last_name].filter(Boolean).join(' ')||c.company||'No name')}</b>${c.company&&(c.first_name||c.last_name)?' · '+esc(c.company):''}${c.mobile_number?' · '+esc(c.mobile_number):''}</button>`).join('')}</div>`:'<p class="muted" style="margin:6px 0">No customers found. Try the phone number or the street.</p>'):''}`}
+    ${h.hits&&h.hits.length?`<div class="hits">${h.hits.map((j,i)=>`<button class="hit" data-a="hjhit" data-i="${i}"><b class="mono">#${esc(j.job_number)}</b> · ${jobLine(j)}</button>`).join('')}</div>`:''}
+    ${hcpBox}`}
 /* The approval process for the company on a work order (work_order_source_processes). A row applies when the company
    name contains the row's name. Office sees it; an admin can add or change it here. */
 function procFor(name){const n=String(name||'').toLowerCase();if(!n)return null;
@@ -322,6 +353,23 @@ function procBox(name){const p=procFor(name),ed=S.procEdit,admin=S.me.role==='ad
   if(p)return `<div class="notice info"><div class="row"><b>Approval process for ${esc(p.name)}</b><span class="grow"></span>${admin?'<button class="small" data-a="procedit">Edit</button>':''}</div>
     <div style="margin-top:4px;white-space:pre-wrap">${esc(p.process)}</div></div>`;
   return admin&&String(name||'').trim()?`<div class="row"><span class="muted">No approval process is saved for this company.</span><button class="small" data-a="procedit">Add one</button></div>`:''}
+/* Shown at the top of an unlinked work order when a job in the Hub's copy looks like the same customer. */
+function matchBox(w){
+  if(!['new','contacting'].includes(w.status)||w.intake_id||w.hcp_job_number||S.hj.pick)return'';
+  const m=jobMatches(w);if(!m.length)return'';
+  return `<div class="notice info"><b>This may already be booked.</b> ${m.length===1?'A job':'These jobs'} in Housecall Pro ${m.length===1?'has':'have'} a matching name in the same area. Check it is the same customer before linking.
+    <div class="hits" style="margin-top:8px">${m.map(j=>`<button class="hit" data-a="hjmatch" data-job="${esc(j.job_number)}"><b class="mono">Link to job #${esc(j.job_number)}</b> · ${jobLine(j)}</button>`).join('')}</div></div>`}
+/* Set the stage by hand. Booked and Closed need a linked intake or job (the database enforces it), so they are only
+   offered once one is linked. A job linked without an intake can be unlinked if it was the wrong one. */
+function statusBox(w){
+  if(w.status==='cancelled')return'';
+  const linked=!!(w.intake_id||w.booked_no_intake_by),cur=S.stat&&S.stat.id===w.id?S.stat.v:w.status;
+  const keys=linked?['booked','done','cancelled']:['new','contacting','cancelled'];
+  return `<div><h3>Status</h3><div class="row" style="margin-top:6px;align-items:flex-end">
+    <label class="fld" style="min-width:220px"><span>Set the status</span><select id="wostat" data-stat="${w.id}">${keys.map(k=>`<option value="${k}" ${cur===k?'selected':''}>${esc(STATUS[k])}</option>`).join('')}</select></label>
+    <button class="small" data-a="setstat" data-id="${w.id}" ${cur===w.status?'disabled style="opacity:.4;cursor:not-allowed"':''}>Change status</button>
+    ${w.booked_no_intake_by&&!w.intake_id?`<span class="grow"></span><button class="ghost small" data-a="unlink" data-id="${w.id}">Wrong job? Unlink job #${esc(w.hcp_job_number||'')}</button>`:''}</div>
+    ${linked?'':`<p class="muted" style="margin:6px 0 0">To mark it booked, link the intake or the job below.</p>`}</div>`}
 function dWo(){
   const w=S.dlg.id?wo(S.dlg.id):null,E=S.edit;
   if(!w)return `<div class="dhead"><h2>New work order</h2><span class="grow"></span><button class="ghost small" data-a="close">Close</button></div>
@@ -341,6 +389,8 @@ function dWo(){
   return `<div class="dhead"><h2 class="mono">${esc(w.ref)}</h2><span>${esc(w.source_name)}</span><span class="grow"></span><button class="ghost small" data-a="close">Close</button></div>
   <div class="dbody">
    <div>${stageCell(w)}</div>
+   ${matchBox(w)}
+   ${statusBox(w)}
    ${procBox(w.source_name)}
    ${w.status!=='cancelled'?`<div><h3>Contact log</h3>
     <div class="row" style="margin-top:6px"><input id="evnote" data-ev="1" value="${esc(S.evnote)}" placeholder="Optional note, e.g. tenant will call back after 3" style="flex:1;min-width:180px" aria-label="Contact note">
@@ -366,7 +416,7 @@ function renderDlg(){const d=$('dlg');if(!S.dlg){if(d.open)d.close();return}
   const open=d.querySelector('details'),wasOpen=open&&open.open,top=d.scrollTop;
   d.innerHTML=dWo();if(wasOpen){const n=d.querySelector('details');if(n)n.open=true}
   if(!d.open)d.showModal();d.scrollTop=top}
-function closeDlg(){S.dlg=null;S.edit=null;S.procEdit=null;S.hj={q:'',busy:false,msg:'',custs:null,jobs:null,pick:null,ack:false};S.events=[];S.files=[];S.evnote='';const d=$('dlg');if(d.open)d.close()}
+function closeDlg(){S.dlg=null;S.stat=null;S.dupJob=null;S.edit=null;S.procEdit=null;S.hj=freshHj();S.events=[];S.files=[];S.evnote='';const d=$('dlg');if(d.open)d.close()}
 const cleaned=()=>{const E=S.edit,t=k=>String(E[k]==null?'':E[k]).trim()||null;
   return {source_kind:E.source_kind,source_name:String(E.source_name||'').trim(),source_ref:t('source_ref'),received_via:E.received_via,received_on:E.received_on||today(),portal_note:t('portal_note'),
     contact_name:String(E.contact_name||'').trim(),contact_phone:t('contact_phone'),contact_phone2:t('contact_phone2'),contact_email:t('contact_email'),street:t('street'),unit:t('unit'),city:t('city'),zip:t('zip'),
@@ -433,21 +483,33 @@ const A={
     if(!row.source_name){toast('The company that sent it cannot be blank.',true);return}
     if(!row.contact_name&&!row.contact_phone){toast('Add the name or phone of the person to contact.',true);return}
     row.status='new';S.busy=true;renderDlg();const ok=await upd(d.id,row,'Confirmed. It is now under To book.');S.busy=false;if(ok){closeDlg();S.tab='tobook';render()}else renderDlg()},
-  hjsearch:async()=>{const h=S.hj,q=($('hjq')||{}).value||'';h.q=q.trim();if(h.q.length<3){h.msg='Type at least three letters or digits.';renderDlg();return}
+  hjfind:async()=>{const h=S.hj,q=(($('hjq')||{}).value||'').trim();h.q=q;h.hits=null;
+    if(q.length<2){h.msg='Type a job number, or at least two letters of the name or city.';renderDlg();return}
+    const safe=q.replace(/[%,()*\\]/g,' ').trim();h.busy=true;h.msg='';renderDlg();
+    const {data,error}=await SB.from('jobs').select(JOB_COLS).is('deleted_at',null).or(`job_number.ilike.%${safe}%,customer_name.ilike.%${safe}%,city.ilike.%${safe}%`).order('scheduled_start',{ascending:false,nullsFirst:false}).limit(15);
+    h.busy=false;h.hits=data||[];
+    h.msg=error?'Job search failed: '+error.message:h.hits.length?'Pick the job this work order is for.':'No job found. Check the spelling, or search Housecall Pro directly below.';
+    renderDlg()},
+  hjhit:d=>{const j=S.hj.hits&&S.hj.hits[+d.i];if(!j)return;S.hj.pick=j;S.hj.ack=false;renderDlg();const b=$('hjbox');if(b)b.scrollIntoView({block:'start'})},
+  hjmatch:d=>{const j=S.recent.find(x=>String(x.job_number)===d.job);if(!j)return;S.hj.pick=j;S.hj.ack=false;renderDlg();const b=$('hjbox');if(b)b.scrollIntoView({block:'start'})},
+  hjhcp:()=>{S.hj.hcp=true;renderDlg()},
+  hjsearch:async()=>{const h=S.hj,q=($('hjhq')||{}).value||'';h.hq=q.trim();if(h.hq.length<3){h.msg='Type at least three letters or digits.';renderDlg();return}
     h.busy=true;h.msg='';h.jobs=null;h.custs=null;renderDlg();
-    try{const res=await hcp('customer_search',{q:h.q});h.custs=(res&&res.customers)||[]}catch(e){h.msg='Housecall Pro search failed: '+e.message}
+    try{const res=await hcp('customer_search',{q:h.hq});h.custs=(res&&res.customers)||[]}catch(e){h.msg='Housecall Pro search failed: '+e.message}
     h.busy=false;renderDlg()},
   hjcust:async d=>{const h=S.hj,c=h.custs[+d.i];if(!c)return;h.msg='Loading jobs…';renderDlg();
     try{const res=await hcp('customer_jobs',{customer_id:c.id});h.jobs=(res&&res.jobs)||[];h.msg=h.jobs.length?'Pick the job this work order is for.':''}catch(e){h.msg='Could not load jobs: '+e.message}
     renderDlg()},
   hjjob:d=>{const j=S.hj.jobs[+d.i],num=j&&String(j.invoice_number||'').trim();if(!num){toast('That job has no job number.',true);return}
-    S.hj.pick=j;S.hj.ack=false;renderDlg()},
+    S.hj.pick={job_number:num,description:j.description,scheduled_start:j.schedule&&j.schedule.scheduled_start,work_status:j.work_status};S.hj.ack=false;renderDlg()},
   hjback:()=>{S.hj.pick=null;S.hj.ack=false;renderDlg()},
-  hjlink:async d=>{const j=S.hj.pick,num=j&&String(j.invoice_number||'').trim();if(!num||S.busy)return;
+  hjlink:async d=>{const j=S.hj.pick,num=j&&String(j.job_number||'').trim();if(!num||S.busy)return;
+    const other=S.rows.find(x=>x.id!==d.id&&String(x.hcp_job_number||'')===num&&x.status!=='cancelled');
+    if(other&&S.dupJob!==num){S.dupJob=num;toast(`${other.ref} is already linked to job #${num}. Press the button again if both work orders really are for that job.`,true);return}
     if(!S.hj.ack){toast('Tick the box to confirm first.',true);return}
     S.busy=true;renderDlg();const ok=await upd(d.id,{status:'booked',hcp_job_number:num,booked_no_intake_by:S.me.display_name||S.me.email||'Admin'},'Linked to job #'+num+'. The work order is under Booked.');S.busy=false;
     if(ok){
-      S.hj={q:'',busy:false,msg:'',custs:null,jobs:null,pick:null,ack:false};S.edit.hcp_job_number=num;S.tab='booked';render();loadDetail(d.id)}else renderDlg()},
+      S.hj=freshHj();S.edit.hcp_job_number=num;S.tab='booked';render();loadDetail(d.id)}else renderDlg()},
   procedit:()=>{const w=S.dlg&&S.dlg.id?wo(S.dlg.id):null;if(!w||S.me.role!=='admin')return;const p=procFor(w.source_name);
     S.procEdit=p?{id:p.id,name:p.name,process:p.process}:{id:null,name:String(w.source_name||'').trim(),process:''};renderDlg()},
   proccancel:()=>{S.procEdit=null;renderDlg()},
@@ -474,7 +536,15 @@ const A={
   cancel:async(d,el)=>{if(el.dataset.armed!=='1'){const was=el.textContent;el.dataset.armed='1';el.textContent='Click again to cancel it';el.style.color='var(--bad)';
       setTimeout(()=>{if(el.isConnected){el.dataset.armed='';el.textContent=was;el.style.color=''}},5000);return}
     if(await upd(d.id,{status:'cancelled'},'Work order cancelled. It is under Cancelled.'))closeDlg()},
-  reopen:async d=>{const w=wo(d.id);if(await upd(d.id,{status:w.intake_id?'booked':'contacting'},'Reopened.'))closeDlg()},
+  reopen:async d=>{const w=wo(d.id);if(await upd(d.id,{status:w.intake_id||w.booked_no_intake_by?'booked':'contacting'},'Reopened.'))closeDlg()},
+  setstat:async(d,el)=>{const w=wo(d.id),v=($('wostat')||{}).value;if(!w||!v||v===w.status||S.busy)return;
+    if(v==='cancelled'&&el.dataset.armed!=='1'){el.dataset.armed='1';el.textContent='Click again to cancel '+w.ref;el.style.color='var(--bad)';return}
+    S.busy=true;const ok=await upd(d.id,{status:v},w.ref+' is now: '+STATUS[v]+'.');S.busy=false;S.stat=null;
+    if(ok){S.tab=v==='booked'?'booked':v==='done'||v==='cancelled'?'closed':'tobook';render();renderDlg();loadDetail(d.id)}},
+  unlink:async(d,el)=>{const w=wo(d.id);if(!w)return;
+    if(el.dataset.armed!=='1'){el.dataset.armed='1';el.textContent='Click again to unlink job #'+(w.hcp_job_number||'');el.style.color='var(--bad)';return}
+    if(w.invoice_sent_on){toast('An invoice is recorded on this work order. Clear the invoice date first.',true);return}
+    if(await upd(d.id,{status:'contacting',hcp_job_number:null,booked_no_intake_by:null},'Unlinked. '+w.ref+' is back under To book.')){S.edit.hcp_job_number='';S.tab='tobook';render();renderDlg();loadDetail(d.id)}},
   file:async d=>{const {data,error}=await SB.storage.from('work-orders').createSignedUrl(d.path,300);
     if(error){toast(error.message,true);return}window.open(data.signedUrl,'_blank','noopener')}
 };
@@ -500,8 +570,11 @@ document.addEventListener('input',e=>{const el=e.target;
 document.addEventListener('change',e=>{const el=e.target;
   if(el.dataset.fc&&S.edit)S.edit[el.dataset.fc]=el.checked;
   if(el.dataset.hjack){S.hj.ack=el.checked;renderDlg()}
+  if(el.dataset.stat){S.stat={id:el.dataset.stat,v:el.value};renderDlg()}
   if(el.id==='impfile'){const f=el.files[0];if(f&&f.size>10*1024*1024){toast('That file is over 10 MB.',true);el.value='';return}S.imp.file=f||null;renderDlg()}
   if(el.id==='upfile')upload(el)});
+document.addEventListener('keydown',e=>{if(e.key!=='Enter')return;
+  if(e.target.id==='hjq'){e.preventDefault();A.hjfind()}else if(e.target.id==='hjhq'){e.preventDefault();A.hjsearch()}});
 document.addEventListener('submit',async e=>{if(e.target.id!=='login')return;e.preventDefault();
   const msg=$('lgMsg');msg.textContent='Signing in…';
   const {data,error}=await Auth.signIn($('lgEmail').value,$('lgPass').value);
