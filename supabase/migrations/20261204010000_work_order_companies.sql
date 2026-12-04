@@ -1,5 +1,5 @@
 -- Work orders: one list of the companies that send us work orders, and a service zone check on each import.
--- Asked for by the owner on 2026-12-04. NOT applied yet: it goes live only with the owner's yes.
+-- Asked for by the owner on 2026-12-04 and applied with the owner's yes the same day.
 --
 -- The existing approval-process list (work_order_source_processes) becomes the company list. Each company now has:
 --   kind         Property manager, Warranty company, Manufacturer or Other
