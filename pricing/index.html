@@ -412,7 +412,12 @@ const A={
   findzone:()=>findZone(),
   herezone:()=>hereZone(),
   sameday:d=>{S.q.sameDay=d.v==='1';saveDraft();render()},
-  kind:d=>{S.q.kind=d.v==='com'?'com':'res';saveDraft();render()},
+  kind:d=>{S.q.kind=d.v==='com'?'com':'res';
+    /* Commercial parts use the Commercial price class (priced from our cost); homes go back to the default class. */
+    const comModel=S.models.find(x=>/^commercial$/i.test(x.name)),cur=curModel();
+    if(isCom()&&comModel){S.q.model=comModel.id;S.q.tier=''}
+    else if(!isCom()&&cur&&comModel&&cur.id===comModel.id){S.q.model=(S.models.find(x=>x.is_default)||S.models[0]||{}).id||'';S.q.tier=''}
+    saveDraft();render()},
   visit:d=>{S.q.visit=d.v;saveDraft();render()},
   when:d=>{S.q.when=d.v;saveDraft();render()},
   labor:d=>{S.q.labor=d.v==='1';saveDraft();render()},
