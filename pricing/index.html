@@ -107,7 +107,8 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
      price = service call (by visit type) + labor by the hour + parts
      service call: normal, same-day emergency, after hours, return visit with a part, or nothing when the
      return is our mistake. Labor: the hourly rate (x the after-hours multiplier after hours), at least the
-     minimum, then rounded up to the billing step (60 minutes, then 15). Labor can be left off. */
+     minimum, then rounded up to the billing step (60 minutes, then 15). Labor can be left off.
+     Shipping: our freight cost plus the handling % (10%), as its own line. */
 const CFG=window.COACH_CONFIG||{};
 const SB=Auth.client();
 const $=id=>document.getElementById(id);
@@ -120,7 +121,7 @@ const pill=(l,t)=>`<span class="pill ${t||''}">${esc(l)}</span>`;
 const store={get:k=>{try{return JSON.parse(localStorage.getItem('pricing.'+k))}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem('pricing.'+k,JSON.stringify(v))}catch(e){}}};
 
 const blankPart=()=>({pn:'',desc:'',qty:'1',list:'',cost:'',sell:'',note:'',busy:false});
-const blankQuote=()=>({kind:'res',zone:'',model:'',tier:'',parts:[],tax:'',collected:'',sameDay:false,visit:'first',when:'normal',labor:true,hrs:'',mins:''});
+const blankQuote=()=>({kind:'res',zone:'',model:'',tier:'',parts:[],tax:'',collected:'',sameDay:false,visit:'first',when:'normal',labor:true,hrs:'',mins:'',ship:''});
 const S={session:null,me:null,models:[],tiers:[],zones:[],zaddr:'',znote:'',zbusy:false,settings:null,err:'',dlg:null,armed:null,q:{...blankQuote(),...(store.get('q')||{})}};
 const isCom=()=>S.q.kind==='com';
 const isAdmin=()=>!!S.me&&S.me.role==='admin';
@@ -155,7 +156,7 @@ function partPrice(p,m){
 function comRates(){const st=S.settings||{},n=(v,d)=>v==null||v===''||!isFinite(Number(v))?d:Number(v);
   const hourly=n(st.com_hourly,150),mult=n(st.com_after_hours_mult,1.5);
   return {call:{normal:n(st.com_call,200),emergency:n(st.com_emergency_call,350),after:n(st.com_after_hours_call,350)},
-    ret:n(st.com_return_call,100),hourly,mult,afterHourly:r2(hourly*mult),min:n(st.com_min_minutes,60),step:Math.max(1,n(st.com_step_minutes,15))}}
+    ret:n(st.com_return_call,100),hourly,mult,afterHourly:r2(hourly*mult),min:n(st.com_min_minutes,60),step:Math.max(1,n(st.com_step_minutes,15)),handling:n(st.com_ship_handling,0.10)}}
 /* The commercial service call and labor. Returns the call fee, its label, the billed time and the labor price. */
 function comCalc(){
   const R=comRates(),q=S.q,after=q.when==='after';
@@ -167,7 +168,8 @@ function comCalc(){
   const h=numOrNull(q.hrs),mi=numOrNull(q.mins),noTime=h==null&&mi==null;
   const worked=Math.round((h||0)*60+(mi||0));
   const billed=!q.labor?0:Math.max(R.min,Math.ceil(worked/R.step-1e-9)*R.step);
-  return {R,rate,after,whenName,call,callName,worked,noTime,billed,labor:r2(billed/60*rate)}}
+  const shipCost=numOrNull(q.ship)||0,ship=r2(shipCost*(1+R.handling));
+  return {R,rate,after,whenName,call,callName,worked,noTime,billed,labor:r2(billed/60*rate),shipCost,ship}}
 const hrsText=min=>{const h=Math.floor(min/60),m=min%60;return (h?h+(h===1?' hour':' hours'):'')+(h&&m?' ':'')+(m||!h?m+' minutes':'')};
 function totals(){
   const m=curModel(),t=curTier(),z=curZone(),st=S.settings||{};
@@ -177,11 +179,12 @@ function totals(){
   let parts=0,missing=0;
   S.q.parts.forEach(p=>{const pp=partPrice(p,m),q=Math.max(1,parseInt(p.qty,10)||1);if(pp.each==null)missing++;else parts+=pp.each*q});
   parts=r2(parts);
-  const sub=r2(svc+labor+parts);
+  const ship=com?com.ship:0;
+  const sub=r2(svc+labor+parts+ship);
   const rate=(S.q.tax!==''?numOrNull(S.q.tax):st.tax_rate==null?null:Number(st.tax_rate)*100);
   const disc=Number(st.cash_discount==null?0.035:st.cash_discount),dep=Number(st.deposit_pct==null?0.5:st.deposit_pct);
   const collected=numOrNull(S.q.collected)||0;
-  const comWork=com&&(labor>0||parts>0||missing>0);
+  const comWork=com&&(labor>0||parts>0||missing>0||ship>0);
   const col=off=>{const d=r2(sub*off),net=r2(sub-d),tax=rate==null?0:r2(net*rate/100),total=r2(net+tax),due=Math.max(0,r2(total-collected));
     const today=(S.q.sameDay||!repair||(com&&!comWork))?due:r2(due*dep);return {disc:d,tax,total,due,today,later:r2(due-today)}};
   const full=S.q.sameDay||!repair||(com&&!comWork);
@@ -286,6 +289,7 @@ function vTotals(){
         +(t.com.billed?line(`Labor: ${hrsText(t.com.billed)} at ${money(t.com.rate)} an hour${t.com.after?' (after hours)':''}`,money(t.labor),money(t.labor)):'')
       :t.repair?line('Labor: '+esc(curTier().name),money(t.labor),money(t.labor)):line('Diagnostic fee (no repair)'+(curZone()?': '+esc(curZone().name):''),money(t.svc),money(t.svc))}
       ${t.com||t.repair||t.parts||t.missing?line('Parts',money(t.parts),money(t.parts)):''}
+      ${t.com&&t.com.ship?line(`Shipping (our cost ${money(t.com.shipCost)} + ${r2(t.com.R.handling*100)}% handling)`,money(t.com.ship),money(t.com.ship)):''}
       ${line(`Check or cash discount (${r2(t.discPct*100)}%)`,'',k.disc?'−'+money(k.disc):money(0))}
       <tr><td><label for="tax">Sales tax %</label></td><td class="num" colspan="2"><input id="tax" data-k="tax" value="${esc(S.q.tax!==''?S.q.tax:t.rate==null?'':String(r2(t.rate*1000)/1000))}" inputmode="decimal" placeholder="0.00"></td></tr>
       ${line('Sales tax',money(c.tax),money(k.tax))}
@@ -341,7 +345,10 @@ function vCommercial(){
         <label class="fld" style="flex:1 1 120px"><span>Hours on site</span><input data-k="hrs" value="${esc(q.hrs)}" inputmode="numeric" placeholder="0"></label>
         <label class="fld" style="flex:1 1 120px"><span>Minutes</span><input data-k="mins" value="${esc(q.mins)}" inputmode="numeric" placeholder="0"></label></div>`:''}</div>
     ${vParts(5)}
-    ${q.labor||q.parts.length?vFinished(6):''}`}
+    <div class="panel pad"><h3>6. Shipping</h3>
+      <p class="muted" style="margin:0 0 8px">What the supplier charges us to ship the parts. The customer pays it plus ${r2(R.handling*100)}% handling. Put it on the estimate before ordering, and offer ground or rush when rush costs a lot.</p>
+      <label class="fld" style="max-width:220px"><span>Shipping, our cost</span><input data-k="ship" value="${esc(q.ship)}" inputmode="decimal" placeholder="0.00"></label></div>
+    ${q.labor||q.parts.length||numOrNull(q.ship)?vFinished(7):''}`}
 
 function vMain(){
   return `<div class="top"><h1 class="grow">Job pricing</h1>
@@ -379,7 +386,8 @@ function dPrices(){
       <p class="muted">Each area has a fee and its usual days. The outlines come from the service area map; ask for a new import after the map changes.</p></div>
     <div><h3>Commercial</h3>${(()=>{const R=comRates(),f=(k,label,v,w)=>`<label class="fld" style="flex:1 1 ${w||140}px"><span>${label}</span><input data-cs="${k}" value="${esc(v)}" inputmode="decimal"></label>`;
       return `<div class="row">${f('com_call','Service call',R.call.normal)}${f('com_emergency_call','Same-day emergency call',R.call.emergency)}${f('com_after_hours_call','After-hours call',R.call.after)}${f('com_return_call','Return visit with a part',R.ret)}</div>
-      <div class="row" style="margin-top:8px">${f('com_hourly','Labor per hour',R.hourly)}${f('com_after_hours_mult','After-hours labor times',R.mult)}${f('com_min_minutes','Labor minimum (minutes)',R.min)}${f('com_step_minutes','Then round up to (minutes)',R.step)}</div>`})()}
+      <div class="row" style="margin-top:8px">${f('com_hourly','Labor per hour',R.hourly)}${f('com_after_hours_mult','After-hours labor times',R.mult)}${f('com_min_minutes','Labor minimum (minutes)',R.min)}${f('com_step_minutes','Then round up to (minutes)',R.step)}</div>
+      <div class="row" style="margin-top:8px">${f('com_ship_handling','Shipping handling %',r2(R.handling*100))}</div>`})()}
       <p class="muted">After-hours labor is the hourly rate times this number (1.5 means ${money(comRates().afterHourly)} an hour).</p></div>
     <p class="muted">Part markups are set in Part lookup, under Pricing models.</p></div>`}
 
@@ -389,7 +397,8 @@ function summaryText(){
     L.push(`Commercial quote (${m?m.name:'no class chosen'}), ${c.whenName}`);
     L.push(`${c.callName}: ${money(t.svc)}`);
     if(c.billed)L.push(`Labor: ${hrsText(c.billed)} billed${c.noTime?' (minimum, no time entered)':' for '+hrsText(c.worked)+' on site'} at ${money(c.rate)} an hour: ${money(t.labor)}`);
-    else L.push('No labor charged');}
+    else L.push('No labor charged');
+    if(c.ship)L.push(`Shipping: ${money(c.shipCost)} + ${r2(c.R.handling*100)}% handling = ${money(c.ship)}`);}
   else{L.push(`Quote (${m?m.name:'no class chosen'})`);
   if(curZone())L.push(`Area: ${curZone().name}`);
   if(tr)L.push(`Labor, ${tr.name}: ${money(t.labor)}`);else L.push(`No repair. Diagnostic fee: ${money(t.svc)}`);}
@@ -446,7 +455,7 @@ document.addEventListener('input',e=>{if(e.target.id==='zaddr'){S.zaddr=e.target
   saveDraft();
   if(k!=='tax'&&k!=='collected')$('totals').innerHTML=vTotals();});
 document.addEventListener('change',async e=>{const el=e.target,d=el.dataset||{};
-  if(d.k==='hrs'||d.k==='mins')return;   /* the totals already follow the typing */
+  if(d.k==='hrs'||d.k==='mins'||d.k==='ship')return;   /* the totals already follow the typing */
   if(d.k){if(/\.pn$/.test(d.k)){const p=S.q.parts[Number(d.k.match(/\d+/)[0])];if(p)p.pn=normPn(p.pn)}render();return}
   if(d.st){const pct=numOrNull(el.value);
     if(d.st==='tax_rate'&&pct!=null&&pct>0&&pct<1){toast('Enter the tax as a percentage: 8.25 for 8.25%.',true);renderDlg();return}
@@ -456,11 +465,13 @@ document.addEventListener('change',async e=>{const el=e.target,d=el.dataset||{};
     if(error){toast(error.message,true);renderDlg();return}
     S.settings[d.st]=val;if(d.st==='tax_rate')S.q.tax='';toast('Saved.');renderDlg();render();return}
   if(d.cs){const v=numOrNull(el.value),k=d.cs,whole=/minutes/.test(k);
-    const bad=v==null||(k==='com_after_hours_mult'&&(v<1||v>5))||(whole&&(!Number.isInteger(v)||v>480||(k==='com_step_minutes'&&(v<1||v>120))));
+    const pctK=k==='com_ship_handling';
+    const bad=v==null||(pctK&&v>100)||(k==='com_after_hours_mult'&&(v<1||v>5))||(whole&&(!Number.isInteger(v)||v>480||(k==='com_step_minutes'&&(v<1||v>120))));
     if(bad){toast(k==='com_after_hours_mult'?'Enter a number from 1 to 5, like 1.5.':whole?'Enter whole minutes, like 60.':'Enter an amount, like 200.',true);renderDlg();return}
-    const {error}=await SB.from('pricing_settings').update({[k]:v}).eq('id',true);
+    const val=pctK?Math.round(v*100)/10000:v;
+    const {error}=await SB.from('pricing_settings').update({[k]:val}).eq('id',true);
     if(error){toast(error.message,true);renderDlg();return}
-    S.settings[k]=v;toast('Saved.');renderDlg();render();return}
+    S.settings[k]=val;toast('Saved.');renderDlg();render();return}
   if(d.z){const z=S.zones.find(x=>x.id===d.z);if(!z)return;
     const val=d.zk==='fee'?numOrNull(el.value):el.value.trim();
     if(val==null){toast('Enter a fee, like 125.',true);renderDlg();return}
