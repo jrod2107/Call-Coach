@@ -143,7 +143,23 @@ async function load(){
   if(p.error||v.error)S.err=(p.error||v.error).message;else{S.err='';S.parts=p.data||[];S.vendors=(v.data||[]).sort((a,b)=>isOther(a)-isOther(b)||a.name.localeCompare(b.name))}
   await Labels.load();
   render();if(S.dlg)renderDlg();
+  loadVisits();
 }
+/* Received parts whose job already has a visit booked in Housecall Pro (same rule as the To book page): the job's
+   last visit, in Central time, on a later day than the part arrived. Read from the Hub's jobs copy; it needs the
+   6-digit code, and technicians only see their own jobs, so a part with no match simply shows no tag. */
+const ctDay=iso=>new Date(iso).toLocaleDateString('en-CA',{timeZone:'America/Chicago'});
+async function loadVisits(){
+  const nums=[...new Set(S.parts.filter(p=>p.status==='received').map(p=>String(p.job_number||'').trim()).filter(Boolean))];
+  if(!nums.length){S.visits={};return}
+  const {data,error}=await SB.from('jobs').select('job_number,scheduled_end,work_status,canceled_at,deleted_at').in('job_number',nums).limit(1000);
+  if(error||!data)return;
+  const last={};
+  for(const x of data){if(x.canceled_at||x.deleted_at||!x.scheduled_end||/cancel/i.test(x.work_status||''))continue;
+    const k=String(x.job_number).trim(),d=ctDay(x.scheduled_end);if(!last[k]||d>last[k])last[k]=d}
+  S.visits=last;render();if(S.dlg)renderDlg();
+}
+const visitOf=p=>{const d=(S.visits||{})[String(p.job_number||'').trim()];return d&&p.received_on&&d>String(p.received_on).slice(0,10)?d:''};
 const locName=id=>((S.locs||[]).find(l=>l.id===id)||{}).name||'';
 async function upd(id,patch,msg){
   const {error}=await SB.from('parts').update(patch).eq('id',id);
@@ -204,6 +220,7 @@ function flags(p){
   if(p.triage){f.push(pill('Triage','info'));const due=triageDue(p);if(due)f.push(pill(due,'bad'))}
   if(['ordered','shipped'].includes(p.status)&&p.eta&&daysUntil(p.eta)<0)f.push(pill('Past due','bad'));
   if(p.status==='ready_for_pickup')f.push(pill(vname(p)?'Pick up at '+vname(p):'Pick up at the vendor','warn'));
+  if(p.status==='received'){const v=visitOf(p);if(v)f.push(v<today()?pill('Visit was '+fmtDate(v)+'. If used, mark installed','warn'):pill('Visit scheduled '+fmtDate(v),'good'))}
   if(p.status==='received'&&p.return_by){const d=daysUntil(p.return_by);f.push(pill(d<0?'Return window passed':'Return by '+fmtDate(p.return_by),d<0?'bad':d<=7?'warn':''))}
   if(p.status==='need_to_order'){const d=Math.floor((Date.now()-new Date(p.created_at))/864e5);if(d>=1)f.push(pill(`Waiting ${d} day${d===1?'':'s'}`,d>=2?'bad':'warn'))}
   if(p.status==='returned'&&p.returned_on){const d=-daysUntil(p.returned_on);if(d>=14)f.push(pill(`No credit after ${d} days`,'bad'))}
