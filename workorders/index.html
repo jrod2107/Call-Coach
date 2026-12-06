@@ -254,6 +254,7 @@ function stageCell(w){
   if(w.status==='new')out.push(pill('Not contacted yet','warn'));
   if(w.status==='contacting')out.push(pill('Trying to reach them','info'));
   if(['new','contacting'].includes(w.status)&&!w.hcp_job_number){const m=jobMatches(w)[0];if(m)out.push(pill('May already be booked: job #'+m.job_number,'info'))}
+  if(['new','contacting'].includes(w.status)&&w.hcp_job_number&&!w.intake_id)out.push(pill('In Housecall Pro as job #'+w.hcp_job_number+', not reached yet','info'));
   if(w.status==='booked')out.push(pill('Booked'+(w.hcp_job_number?' · job #'+w.hcp_job_number:''),'good'));
   if(w.status==='done')out.push(pill('Closed',''));
   if(w.status==='cancelled')out.push(pill('Cancelled',''));
@@ -333,6 +334,9 @@ function bookSection(w){
   if(w.status==='cancelled')return'';
   if(w.intake_id)return `<div class="notice good"><b>Booked.</b> The intake is linked${w.hcp_job_number?' and the Housecall Pro job is #'+esc(w.hcp_job_number):''}.</div>${linkedJob(w)}`;
   if(['booked','done'].includes(w.status))return `<div class="notice good"><b>Booked.</b> Linked to Housecall Pro job #${esc(w.hcp_job_number||'')}, which was already on the schedule${w.booked_no_intake_by?' (linked by '+esc(w.booked_no_intake_by)+')':''}. No intake was taken for it.</div>${linkedJob(w)}`;
+  if(w.hcp_job_number&&['new','contacting'].includes(w.status))return `<div class="notice info"><b>In Housecall Pro as job #${esc(w.hcp_job_number)}. The tenant has not been reached yet.</b>
+    <div style="margin-top:4px">The job holds what the work order says. When you reach them, take the call through the intake guide: saving it fills in this same job (notes, line items and tags) instead of making a new one. Schedule it in Housecall Pro as usual.</div></div>${linkedJob(w)}
+    <p style="margin:10px 0 0"><a class="btn primary" href="../intake/?wo=${w.id}" target="_blank" rel="noopener" style="text-decoration:none;background:var(--accent);border-color:var(--accent);color:var(--accent-ink)">Start the intake for this work order</a></p>`;
   const used=new Set(S.rows.map(x=>x.intake_id).filter(Boolean));
   const list=S.intakes.filter(i=>i.outcome==='job'&&!used.has(i.id)).sort((a,b)=>intakeMatches(b,w)-intakeMatches(a,w));
   return `<div><h3>Book it</h3>
@@ -343,8 +347,43 @@ function bookSection(w){
     <div class="row" style="margin:8px 0"><input data-f="hcp_job_number" value="${esc(S.edit.hcp_job_number)}" class="mono" placeholder="Housecall Pro job number" aria-label="Housecall Pro job number" style="width:210px"><span class="muted">optional, but it helps later</span></div>
     ${list.length?`<div class="hits">${list.slice(0,8).map(i=>{const m=intakeMatches(i,w),u=(i.units||[])[0]||{};return `<button class="hit" data-a="link" data-id="${w.id}" data-intake="${i.id}">${m?pill('Looks like a match','good')+' ':''}<b>${esc(intakeName(i))}</b> · ${esc(u.app||'')} · ${fmtWhen(i.created_at)}${i.csr?' · taken by '+esc(i.csr):''}</button>`}).join('')}</div>`
       :'<p class="muted" style="margin:6px 0">No unlinked intakes saved as jobs in the last 10 days.</p>'}
-    ${existingJob(w)}</div>`;
+    ${preJob(w)}${existingJob(w)}</div>`;
 }
+/* Can't reach the tenant yet: put the work order in Housecall Pro now as an unscheduled job, so it is on the books.
+   The customer is named the way the office looks tenants up: for a property manager's tenant,
+   "<first name or Tenant> - <street> - <manager, Properties shortened to Props>", with the manager's short and full name as
+   customer tags. (Housecall Pro does not let other programs set the display name, so the name goes in first and last
+   name, which Housecall Pro shows when the display name is blank.) The intake later fills in this same job. */
+function coFor(name){const n=String(name||'').toLowerCase();if(!n)return null;
+  const hit=p=>[p.name,...(p.other_names||[])].map(x=>String(x||'').toLowerCase()).filter(x=>x.length>=2&&n.includes(x)).sort((a,b)=>b.length-a.length)[0]||'';
+  return S.procs.filter(p=>hit(p)).sort((a,b)=>hit(b).length-hit(a).length)[0]||null}
+const shortCo=n=>String(n||'').trim().replace(/\bproperties\b/i,'Props').replace(/\bproperty\b/i,'Prop').replace(/\bmanagement\b/i,'Mgmt');
+function hcpNaming(w){
+  const co=coFor(w.source_name),full=String((co&&co.name)||w.source_name||'').trim(),short=shortCo(full);
+  const isPM=(co?co.kind==='property_manager':w.source_kind==='property_manager');
+  const nm=String(w.contact_name||'').trim().split(/\s+/).filter(Boolean),street=String(w.street||'').trim();
+  const tags=[...new Set([short,full].filter(Boolean))];
+  if(isPM)return {isPM,full,short,tags,first:nm[0]||'Tenant',last:['',street,short].filter((x,i)=>i===0||x).join(' - ').trim()};
+  return {isPM,full,short,tags,first:nm.length>1?nm.slice(0,-1).join(' '):(nm[0]||''),last:nm.length>1?nm[nm.length-1]:''};
+}
+function preJob(w){const P=S.ph&&S.ph.id===w.id?S.ph:null;
+  if(!P)return `<h3 style="margin-top:14px">Can't reach them yet?</h3>
+    <p class="muted" style="margin:6px 0">Put it in Housecall Pro now as an unscheduled job with what the work order says. When you reach them, the intake fills in that same job.</p>
+    <p style="margin:6px 0"><button data-a="phprev" data-id="${w.id}">Add to Housecall Pro now</button></p>`;
+  const n=hcpNaming(w),who=P.cust?`Uses the customer already in Housecall Pro with this phone: <b>${esc([P.cust.first_name,P.cust.last_name].filter(Boolean).join(' ')||P.cust.company||'No name')}</b>`
+    :`New customer: <b>${esc([n.first,n.last].filter(Boolean).join(' '))||'(no name)'}</b>${n.tags.length?' · customer tags '+esc(n.tags.join(', ')):''}`;
+  return `<h3 style="margin-top:14px">Can't reach them yet?</h3><div class="notice" style="margin-top:6px">
+    ${P.busy&&!P.ready?'Checking Housecall Pro for this customer…':`<div>${who}</div>
+    <div style="margin-top:4px">Job: unscheduled, tagged Work order and Not reached yet, with the work order details as a note.${n.isPM?'':' This company is not a property manager in Settings, so the name is used as written.'}</div>
+    ${!digits(w.contact_phone)?'<div style="margin-top:4px">There is no phone number on this work order. Housecall Pro will have no way to text them.</div>':''}
+    <div class="row" style="margin-top:10px"><button class="primary" data-a="phmake" data-id="${w.id}" ${P.busy?'disabled':''}>${P.busy?'Creating…':'Create the job in Housecall Pro'}</button><button data-a="phcancel">Cancel</button></div>`}
+    ${P.msg?`<div class="notice bad" style="margin-top:8px">${esc(P.msg)}</div>`:''}</div>`}
+function woNoteText(w){const co=coFor(w.source_name);
+  return ['WORK ORDER: tenant not reached yet. Details below are from the work order only.',
+    'From: '+(w.source_name||'')+(w.source_ref?' (their number '+w.source_ref+')':'')+' · Hub '+w.ref,
+    w.contact_name?'Tenant: '+w.contact_name:'',[w.contact_phone,w.contact_phone2].filter(Boolean).length?'Phone: '+[w.contact_phone,w.contact_phone2].filter(Boolean).join(', '):'',
+    w.contact_email?'Email: '+w.contact_email:'','Address: '+addr(w),w.appliance?'Appliance: '+w.appliance:'',w.issue?'Reported: '+w.issue:'',
+    w.nte!=null?'Do not exceed: $'+w.nte:'',w.portal_note?'Their portal: '+w.portal_note:'',co&&co.process?'Approval process: '+co.process:''].filter(Boolean).join('\n')}
 /* Office accounts: the job was already booked in Housecall Pro before this work order arrived. Find it and link it, no intake.
    They must tick an acknowledgement first. The database refuses this for non-office accounts (work_orders_guard_no_intake). */
 function existingJob(w){const h=S.hj;
@@ -448,7 +487,7 @@ function renderDlg(){const d=$('dlg');if(!S.dlg){if(d.open)d.close();return}
   const open=d.querySelector('details'),wasOpen=open&&open.open,top=d.scrollTop;
   d.innerHTML=dWo();if(wasOpen){const n=d.querySelector('details');if(n)n.open=true}
   if(!d.open)d.showModal();d.scrollTop=top}
-function closeDlg(){S.dlg=null;S.stat=null;S.dupJob=null;S.edit=null;S.procEdit=null;S.hj=freshHj();S.events=[];S.files=[];S.evnote='';const d=$('dlg');if(d.open)d.close()}
+function closeDlg(){S.dlg=null;S.stat=null;S.dupJob=null;S.edit=null;S.procEdit=null;S.hj=freshHj();S.ph=null;S.events=[];S.files=[];S.evnote='';const d=$('dlg');if(d.open)d.close()}
 const cleaned=()=>{const E=S.edit,t=k=>String(E[k]==null?'':E[k]).trim()||null;
   return {source_kind:E.source_kind,source_name:String(E.source_name||'').trim(),source_ref:t('source_ref'),received_via:E.received_via,received_on:E.received_on||today(),portal_note:t('portal_note'),
     contact_name:String(E.contact_name||'').trim(),contact_phone:t('contact_phone'),contact_phone2:t('contact_phone2'),contact_email:t('contact_email'),street:t('street'),unit:t('unit'),city:t('city'),zip:t('zip'),
@@ -525,6 +564,31 @@ const A={
   hjhit:d=>{const j=S.hj.hits&&S.hj.hits[+d.i];if(!j)return;S.hj.pick=j;S.hj.ack=false;renderDlg();const b=$('hjbox');if(b)b.scrollIntoView({block:'start'})},
   hjmatch:d=>{const j=S.recent.find(x=>String(x.job_number)===d.job);if(!j)return;S.hj.pick=j;S.hj.ack=false;renderDlg();const b=$('hjbox');if(b)b.scrollIntoView({block:'start'})},
   hjhcp:()=>{S.hj.hcp=true;renderDlg()},
+  phprev:async d=>{const w=wo(d.id);if(!w)return;S.ph={id:w.id,busy:true};renderDlg();
+    const ph=digits(w.contact_phone);let cust=null;
+    if(ph.length>=10){try{const r=await hcp('customer_search',{q:ph});cust=((r&&r.customers)||[]).find(c=>[c.mobile_number,c.home_number,c.work_number].some(x=>digits(x).slice(-10)===ph.slice(-10)))||null}
+      catch(e){S.ph.msg='Could not check Housecall Pro for this customer: '+e.message;S.ph.busy=false;renderDlg();return}}
+    if(!S.ph||S.ph.id!==w.id)return;S.ph=Object.assign(S.ph,{busy:false,ready:true,cust});renderDlg()},
+  phcancel:()=>{S.ph=null;renderDlg()},
+  phmake:async d=>{const w=wo(d.id),P=S.ph;if(!w||!P||P.busy||w.hcp_job_number)return;P.busy=true;P.msg='';renderDlg();
+    const n=hcpNaming(w),a={street:String(w.street||'').trim(),street_line_2:String(w.unit||'').trim()||null,city:String(w.city||'').trim(),state:'TX',zip:String(w.zip||'').trim(),country:'US'};
+    try{let cid,aid;
+      if(P.cust){cid=P.cust.id;const k=s=>String(s||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+        const m=(P.cust.addresses||[]).find(x=>k(x.street).startsWith(k(a.street).slice(0,8))&&k(a.street));
+        aid=m?m.id:(await hcp('address_create',{customer_id:cid,address:a})).id}
+      else{const c=await hcp('customer_create',{customer:{first_name:n.first||null,last_name:n.last||null,email:String(w.contact_email||'').trim()||null,
+          mobile_number:digits(w.contact_phone)||null,notifications_enabled:false,tags:n.tags,addresses:[a]}});
+        cid=c.id;aid=(c.addresses&&c.addresses[0]&&c.addresses[0].id)||(await hcp('address_create',{customer_id:cid,address:a})).id}
+      const job=await hcp('job_create',{job:{customer_id:cid,address_id:aid,notes:woNoteText(w),tags:['Work order','Not reached yet'].concat(n.isPM?['Property management']:[])}});
+      const num=String(job.invoice_number||'');let warn='';
+      try{await hcp('line_items_bulk',{job_id:job.id,line_items:[{name:(w.appliance||'Service call')+' (not reached yet)',quantity:1,unit_price:0,kind:'labor',
+        description:'Tenant not reached yet. From the '+(w.source_name||'')+' work order'+(w.source_ref?' '+w.source_ref:'')+(w.issue?': '+String(w.issue).slice(0,300):'.')}],append:false})}
+      catch(e){warn=' The line item did not save; the details are in the job note.'}
+      const ok=await upd(w.id,{hcp_job_number:num||null},'');
+      await SB.from('work_order_events').insert({work_order_id:w.id,kind:'note',note:'Added to Housecall Pro as job #'+num+' before the tenant was reached.'});
+      S.ph=null;toast(ok?'Job #'+num+' is in Housecall Pro, unscheduled.'+warn:'Job #'+num+' was made in Housecall Pro, but this work order could not be updated. Type the job number into it.',!ok||!!warn);
+      if(S.edit)S.edit.hcp_job_number=num;renderDlg();loadDetail(w.id)}
+    catch(e){if(S.ph){S.ph.busy=false;S.ph.msg='It did not save: '+e.message+'. Check Housecall Pro before trying again, in case part of it was made.'}renderDlg()}},
   hjsearch:async()=>{const h=S.hj,q=($('hjhq')||{}).value||'';h.hq=q.trim();if(h.hq.length<3){h.msg='Type at least three letters or digits.';renderDlg();return}
     h.busy=true;h.msg='';h.jobs=null;h.custs=null;renderDlg();
     try{const res=await hcp('customer_search',{q:h.hq});h.custs=(res&&res.customers)||[]}catch(e){h.msg='Housecall Pro search failed: '+e.message}

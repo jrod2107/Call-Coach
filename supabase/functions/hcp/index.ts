@@ -46,6 +46,52 @@ async function hcp(path: string, init: RequestInit = {}) {
 
 const id = (v: unknown) => encodeURIComponent(String(v || ""));
 
+/* Job tags by name. Housecall Pro adds and removes job tags by tag id, so look the name up in the company's tag list
+   (creating the tag when it is new), then add it to or remove it from the job. Used when a work order's job, made
+   before the tenant was reached, is filled in later by the intake. */
+async function tagIds(names: string[], create: boolean) {
+  const want = new Map(names.map((n) => [n.trim().toLowerCase(), n.trim()]).filter(([k]) => k));
+  const found = new Map<string, string>();
+  for (let page = 1; page <= 5 && found.size < want.size; page++) {
+    const r = await hcp(`/tags?page_size=200&page=${page}`);
+    if (r.status !== 200) return { error: r };
+    const b = r.body as { tags?: { id: string; name: string }[]; total_pages?: number };
+    for (const t of b.tags || []) { const k = String(t.name || "").trim().toLowerCase(); if (want.has(k) && !found.has(k)) found.set(k, t.id); }
+    if (!b.total_pages || page >= b.total_pages) break;
+  }
+  if (create) {
+    for (const [k, n] of want) {
+      if (found.has(k)) continue;
+      const r = await hcp("/tags", { method: "POST", body: JSON.stringify({ name: n }) });
+      const tid = (r.body as { id?: string })?.id;
+      if (r.status >= 200 && r.status < 300 && tid) found.set(k, tid);
+    }
+  }
+  return { found, want };
+}
+async function jobTags(jobId: unknown, names: unknown, remove: boolean) {
+  let list = (Array.isArray(names) ? names : []).map((n) => String(n || "").slice(0, 60)).filter(Boolean).slice(0, 15);
+  if (!jobId || !list.length) return { status: 400, body: { error: "job_id and tag names are needed" } };
+  const jr = await hcp(`/jobs/${id(jobId)}`);
+  if (jr.status !== 200) return jr;
+  const have = new Set(((jr.body as { tags?: string[] })?.tags || []).map((x) => String(x).trim().toLowerCase()));
+  list = list.filter((n) => remove ? have.has(n.trim().toLowerCase()) : !have.has(n.trim().toLowerCase()));
+  if (!list.length) return { status: 200, body: { ok: true } };
+  const t = await tagIds(list, !remove);
+  if ("error" in t && t.error) return t.error;
+  const { found, want } = t as { found: Map<string, string>; want: Map<string, string> };
+  const failed: string[] = [];
+  for (const [k, n] of want) {
+    const tid = found.get(k);
+    if (!tid) { if (!remove) failed.push(n); continue; }
+    const r = remove
+      ? await hcp(`/jobs/${id(jobId)}/tags/${id(tid)}`, { method: "DELETE" })
+      : await hcp(`/jobs/${id(jobId)}/tags`, { method: "POST", body: JSON.stringify({ tag_id: tid }) });
+    if (r.status >= 300 && !(remove && r.status === 404)) failed.push(n + " (" + r.status + ")");
+  }
+  return failed.length ? { status: 502, body: { error: "Some tags did not save: " + failed.join(", ") } } : { status: 200, body: { ok: true } };
+}
+
 /* ---------- staff check ----------
    verify_jwt alone lets the site's public (publishable) key through, so check
    here that the caller is a signed-in user whose profile role is csr or admin.
@@ -146,6 +192,12 @@ Deno.serve(async (req: Request) => {
       break;
     case "pricebook_search":
       out = await hcp(`/api/price_book/services?q=${encodeURIComponent(String(payload.q || ""))}&page_size=25`);
+      break;
+    case "job_tags_add":
+      out = await jobTags(payload.job_id, payload.names, false);
+      break;
+    case "job_tags_remove":
+      out = await jobTags(payload.job_id, payload.names, true);
       break;
     case "lead_create":
       out = await hcp("/leads", { method: "POST", body: JSON.stringify(payload.lead || {}) });
