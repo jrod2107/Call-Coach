@@ -384,11 +384,11 @@ function dPrices(){
         <input style="flex:1 1 80px" data-z="${z.id}" data-zk="fee" value="${esc(z.fee)}" inputmode="decimal" aria-label="Diagnostic fee for ${esc(z.name)}">
         <input style="flex:2 1 150px" data-z="${z.id}" data-zk="days" value="${esc(z.days||'')}" aria-label="Usual days for ${esc(z.name)}"></div>`).join('')||'<div class="muted">No areas are set up yet.</div>'}
       <p class="muted">Each area has a fee and its usual days. The outlines come from the service area map; ask for a new import after the map changes.</p></div>
-    <div><h3>Commercial</h3>${(()=>{const R=comRates(),f=(k,label,v,w)=>`<label class="fld" style="flex:1 1 ${w||140}px"><span>${label}</span><input data-cs="${k}" value="${esc(v)}" inputmode="decimal"></label>`;
+    <div><h3>Commercial</h3>${!('com_call' in st)?`<p class="muted">Commercial jobs use the built-in rates: ${money(comRates().call.normal)} service call, ${money(comRates().call.emergency)} same-day emergency or after hours, ${money(comRates().ret)} return visit, ${money(comRates().hourly)} an hour (${money(comRates().afterHourly)} after hours), 1 hour minimum, 10% shipping handling. They can be changed here once the database settings are added.</p>`:(()=>{const R=comRates(),f=(k,label,v,w)=>`<label class="fld" style="flex:1 1 ${w||140}px"><span>${label}</span><input data-cs="${k}" value="${esc(v)}" inputmode="decimal"></label>`;
       return `<div class="row">${f('com_call','Service call',R.call.normal)}${f('com_emergency_call','Same-day emergency call',R.call.emergency)}${f('com_after_hours_call','After-hours call',R.call.after)}${f('com_return_call','Return visit with a part',R.ret)}</div>
       <div class="row" style="margin-top:8px">${f('com_hourly','Labor per hour',R.hourly)}${f('com_after_hours_mult','After-hours labor times',R.mult)}${f('com_min_minutes','Labor minimum (minutes)',R.min)}${f('com_step_minutes','Then round up to (minutes)',R.step)}</div>
       <div class="row" style="margin-top:8px">${f('com_ship_handling','Shipping handling %',r2(R.handling*100))}</div>`})()}
-      <p class="muted">After-hours labor is the hourly rate times this number (1.5 means ${money(comRates().afterHourly)} an hour).</p></div>
+      <p class="muted"${'com_call' in st?'':' hidden'}>After-hours labor is the hourly rate times this number (1.5 means ${money(comRates().afterHourly)} an hour).</p></div>
     <p class="muted">Part markups are set in Part lookup, under Pricing models.</p></div>`}
 
 function summaryText(){
