@@ -102,7 +102,13 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
    Parts use the same sell-price rule as Part lookup (pricing_models, see *part_lookup_v1.sql).
    The card price is the listed price. Check or cash takes the discount in pricing_settings (3.5%).
    Sales tax applies to the whole job. A return visit collects a deposit (50%); a same-day repair collects it all.
-   Labor levels and the settings are edited by admins from the Prices button. See *job_pricing.sql. */
+   Labor levels and the settings are edited by admins from the Prices button. See *job_pricing.sql.
+   Commercial jobs (the switch at the top) price differently, see *commercial_pricing.sql:
+     price = service call (by visit type) + labor by the hour + parts
+     service call: normal, same-day emergency, after hours, return visit with a part, or nothing when the
+     return is our mistake. Labor: the hourly rate (x the after-hours multiplier after hours), at least the
+     minimum, then rounded up to the billing step (60 minutes, then 15). Labor can be left off.
+     Shipping: our freight cost plus the handling % (10%), as its own line. */
 const CFG=window.COACH_CONFIG||{};
 const SB=Auth.client();
 const $=id=>document.getElementById(id);
@@ -115,8 +121,9 @@ const pill=(l,t)=>`<span class="pill ${t||''}">${esc(l)}</span>`;
 const store={get:k=>{try{return JSON.parse(localStorage.getItem('pricing.'+k))}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem('pricing.'+k,JSON.stringify(v))}catch(e){}}};
 
 const blankPart=()=>({pn:'',desc:'',qty:'1',list:'',cost:'',sell:'',note:'',busy:false});
-const blankQuote=()=>({zone:'',model:'',tier:'',parts:[],tax:'',collected:'',sameDay:false});
-const S={session:null,me:null,models:[],tiers:[],zones:[],zaddr:'',znote:'',zbusy:false,settings:null,err:'',dlg:null,armed:null,q:store.get('q')||blankQuote()};
+const blankQuote=()=>({kind:'res',zone:'',model:'',tier:'',parts:[],tax:'',collected:'',sameDay:false,visit:'first',when:'normal',labor:true,hrs:'',mins:'',ship:''});
+const S={session:null,me:null,models:[],tiers:[],zones:[],zaddr:'',znote:'',zbusy:false,settings:null,err:'',dlg:null,armed:null,q:{...blankQuote(),...(store.get('q')||{})}};
+const isCom=()=>S.q.kind==='com';
 const isAdmin=()=>!!S.me&&S.me.role==='admin';
 const allowed=()=>!!S.me&&['csr','admin','tech'].includes(S.me.role);
 const curModel=()=>S.models.find(m=>m.id===S.q.model)||null;
@@ -145,20 +152,43 @@ function partPrice(p,m){
     belowFloor:each!=null&&floor!=null&&each<floor-0.005,
     oddList:list>0&&cost>0&&list<cost*1.3};
 }
+/* Commercial rates from the settings, with the owner's numbers as the fallback until they load. */
+function comRates(){const st=S.settings||{},n=(v,d)=>v==null||v===''||!isFinite(Number(v))?d:Number(v);
+  const hourly=n(st.com_hourly,150),mult=n(st.com_after_hours_mult,1.5);
+  return {call:{normal:n(st.com_call,200),emergency:n(st.com_emergency_call,350),after:n(st.com_after_hours_call,350)},
+    ret:n(st.com_return_call,100),hourly,mult,afterHourly:r2(hourly*mult),min:n(st.com_min_minutes,60),step:Math.max(1,n(st.com_step_minutes,15)),handling:n(st.com_ship_handling,0.10)}}
+/* The commercial service call and labor. Returns the call fee, its label, the billed time and the labor price. */
+function comCalc(){
+  const R=comRates(),q=S.q,after=q.when==='after';
+  const rate=after?R.afterHourly:R.hourly;
+  const call=q.visit==='return'?R.ret:q.visit==='redo'?0:R.call[q.when]||R.call.normal;
+  const whenName={normal:'normal hours',emergency:'same-day emergency',after:'after hours'}[q.when]||'normal hours';
+  const callName=q.visit==='return'?'Return visit with a part':q.visit==='redo'?'Return visit, our mistake (no trip charge)'
+    :({normal:'Service call',emergency:'Same-day emergency service call',after:'After-hours service call'}[q.when]||'Service call');
+  const h=numOrNull(q.hrs),mi=numOrNull(q.mins),noTime=h==null&&mi==null;
+  const worked=Math.round((h||0)*60+(mi||0));
+  const billed=!q.labor?0:Math.max(R.min,Math.ceil(worked/R.step-1e-9)*R.step);
+  const shipCost=numOrNull(q.ship)||0,ship=r2(shipCost*(1+R.handling));
+  return {R,rate,after,whenName,call,callName,worked,noTime,billed,labor:r2(billed/60*rate),shipCost,ship}}
+const hrsText=min=>{const h=Math.floor(min/60),m=min%60;return (h?h+(h===1?' hour':' hours'):'')+(h&&m?' ':'')+(m||!h?m+' minutes':'')};
 function totals(){
   const m=curModel(),t=curTier(),z=curZone(),st=S.settings||{};
-  const repair=!!t;
-  const svc=repair?0:(z?Number(z.fee)||0:0),labor=t?Number(t.price)||0:0;
+  const com=isCom()?comCalc():null;
+  const repair=com?true:!!t;
+  const svc=com?com.call:repair?0:(z?Number(z.fee)||0:0),labor=com?com.labor:t?Number(t.price)||0:0;
   let parts=0,missing=0;
   S.q.parts.forEach(p=>{const pp=partPrice(p,m),q=Math.max(1,parseInt(p.qty,10)||1);if(pp.each==null)missing++;else parts+=pp.each*q});
   parts=r2(parts);
-  const sub=r2(svc+labor+parts);
+  const ship=com?com.ship:0;
+  const sub=r2(svc+labor+parts+ship);
   const rate=(S.q.tax!==''?numOrNull(S.q.tax):st.tax_rate==null?null:Number(st.tax_rate)*100);
   const disc=Number(st.cash_discount==null?0.035:st.cash_discount),dep=Number(st.deposit_pct==null?0.5:st.deposit_pct);
   const collected=numOrNull(S.q.collected)||0;
+  const comWork=com&&(labor>0||parts>0||missing>0||ship>0);
   const col=off=>{const d=r2(sub*off),net=r2(sub-d),tax=rate==null?0:r2(net*rate/100),total=r2(net+tax),due=Math.max(0,r2(total-collected));
-    const today=(S.q.sameDay||!repair)?due:r2(due*dep);return {disc:d,tax,total,due,today,later:r2(due-today)}};
-  return {repair,noZone:!repair&&!z,full:S.q.sameDay||!repair,svc,labor,parts,sub,rate,discPct:disc,depPct:dep,collected,missing,card:col(0),cash:col(disc)};
+    const today=(S.q.sameDay||!repair||(com&&!comWork))?due:r2(due*dep);return {disc:d,tax,total,due,today,later:r2(due-today)}};
+  const full=S.q.sameDay||!repair||(com&&!comWork);
+  return {com,repair,noZone:!com&&!repair&&!z,full,svc,labor,parts,sub,rate,discPct:disc,depPct:dep,collected,missing,card:col(0),cash:col(disc)};
 }
 
 /* ---------- data ---------- */
@@ -252,46 +282,83 @@ function vTotals(){
   return `<div class="panel"><div class="pad" style="padding-bottom:6px"><h3>Price</h3>
       ${t.missing?`<div class="notice bad">${t.missing} part${t.missing===1?' has':'s have'} no price yet, so the totals below leave ${t.missing===1?'it':'them'} out.</div>`:''}
       ${t.noZone?'<div class="notice">Pick the area in step 1 to get the diagnostic fee.</div>':''}
+      ${t.com&&t.com.billed&&t.com.noTime?`<div class="notice info">No time entered yet, so labor shows the ${hrsText(t.com.R.min)} minimum.</div>`:''}
       ${t.rate==null?'<div class="notice">No sales tax rate is set. Type the rate below, or ask an admin to set it under Prices. Totals are before tax until then.</div>':''}</div>
     <table><thead><tr><th></th><th class="num">Card</th><th class="num">Check or cash</th></tr></thead><tbody>
-      ${t.repair?line('Labor: '+esc(curTier().name),money(t.labor),money(t.labor)):line('Diagnostic fee (no repair)'+(curZone()?': '+esc(curZone().name):''),money(t.svc),money(t.svc))}
-      ${t.repair||t.parts||t.missing?line('Parts',money(t.parts),money(t.parts)):''}
+      ${t.com?line(esc(t.com.callName),money(t.svc),money(t.svc))
+        +(t.com.billed?line(`Labor: ${hrsText(t.com.billed)} at ${money(t.com.rate)} an hour${t.com.after?' (after hours)':''}`,money(t.labor),money(t.labor)):'')
+      :t.repair?line('Labor: '+esc(curTier().name),money(t.labor),money(t.labor)):line('Diagnostic fee (no repair)'+(curZone()?': '+esc(curZone().name):''),money(t.svc),money(t.svc))}
+      ${t.com||t.repair||t.parts||t.missing?line('Parts',money(t.parts),money(t.parts)):''}
+      ${t.com&&t.com.ship?line(`Shipping (our cost ${money(t.com.shipCost)} + ${r2(t.com.R.handling*100)}% handling)`,money(t.com.ship),money(t.com.ship)):''}
       ${line(`Check or cash discount (${r2(t.discPct*100)}%)`,'',k.disc?'−'+money(k.disc):money(0))}
       <tr><td><label for="tax">Sales tax %</label></td><td class="num" colspan="2"><input id="tax" data-k="tax" value="${esc(S.q.tax!==''?S.q.tax:t.rate==null?'':String(r2(t.rate*1000)/1000))}" inputmode="decimal" placeholder="0.00"></td></tr>
       ${line('Sales tax',money(c.tax),money(k.tax))}
       ${line('Total',money(c.total),money(k.total),'total')}
       <tr><td><label for="collected">Already collected (for example the diagnostic fee)</label></td><td class="num" colspan="2"><input id="collected" data-k="collected" value="${esc(S.q.collected)}" inputmode="decimal" placeholder="0.00"></td></tr>
       ${t.collected?line('Still owed',money(c.due),money(k.due)):''}
-      ${line(!t.repair?'Collect today':S.q.sameDay?'Collect today (repair finished)':`Collect today (${r2(t.depPct*100)}% deposit)`,money(c.today),money(k.today),'collect')}
+      ${line(t.full&&t.com?'Collect today':!t.repair?'Collect today':S.q.sameDay?'Collect today (repair finished)':`Collect today (${r2(t.depPct*100)}% deposit)`,money(c.today),money(k.today),'collect')}
       ${t.full?'':line('Balance on the return visit',money(c.later),money(k.later))}
     </tbody></table></div>`}
 
-function vMain(){
+function vParts(n){return `<div class="panel pad"><h3>${n}. Parts</h3>
+      ${S.q.parts.map(vPart).join('')||'<div class="muted" style="margin-bottom:10px">No parts on this job yet.</div>'}
+      <div class="row" style="margin-top:6px"><button data-a="addpart">Add a part</button></div></div>`}
+function vFinished(n){return `<div class="panel pad"><h3>${n}. Is the repair finished today?</h3>
+      <div class="choices"><button class="choice" data-a="sameday" data-v="0" aria-pressed="${!S.q.sameDay}"><b>Return visit needed</b><span>Collect a deposit today</span></button>
+        <button class="choice" data-a="sameday" data-v="1" aria-pressed="${!!S.q.sameDay}"><b>Finished today</b><span>Collect the full amount</span></button></div></div>`}
+function vClass(n,what){return `<div class="panel pad"><h3>${n}. Appliance class</h3>
+      <div class="choices">${S.models.map(x=>`<button class="choice" data-a="model" data-id="${x.id}" aria-pressed="${x.id===S.q.model}"><b>${esc(x.name)}</b><span>${what}</span></button>`).join('')||'<div class="muted">No pricing models found.</div>'}</div></div>`}
+function vResidential(){
   const m=curModel(),tiers=modelTiers(),q=S.q;
-  return `<div class="top"><h1 class="grow">Job pricing</h1>
-      ${isAdmin()?'<button data-a="prices">Prices</button>':''}</div>
-  <div class="wrap">
-    ${S.err?`<div class="notice bad">Could not load prices: ${esc(S.err)}</div>`:''}
-    <div class="panel pad"><h3>1. Area</h3>
+  return `<div class="panel pad"><h3>1. Area</h3>
       <p class="muted" style="margin:0 0 8px">The area sets the diagnostic fee. Find it from the address, or pick it below.</p>
       <div class="pnrow"><label class="fld"><span>Service address</span><input id="zaddr" value="${esc(S.zaddr)}" autocomplete="off" placeholder="Street, then city or zip"></label>
         <button data-a="findzone" ${S.zbusy?'disabled':''}>${S.zbusy?'Looking…':'Find zone'}</button></div>
       <div class="row" style="margin:6px 0"><button class="small" data-a="herezone">Use my location</button><span class="muted">The address is not saved.</span></div>
       ${S.znote?`<div class="notice">${esc(S.znote)}</div>`:''}
       <div class="choices">${S.zones.map(z=>`<button class="choice" data-a="zone" data-id="${z.id}" aria-pressed="${z.id===q.zone}"><b>${esc(z.name)}</b><span>${money(z.fee)}${z.days?' · '+esc(z.days):''}</span></button>`).join('')||'<div class="muted">No areas are set up yet.</div>'}</div></div>
-    <div class="panel pad"><h3>2. Appliance class</h3>
-      <div class="choices">${S.models.map(x=>`<button class="choice" data-a="model" data-id="${x.id}" aria-pressed="${x.id===q.model}"><b>${esc(x.name)}</b><span>Sets the labor levels and parts markup</span></button>`).join('')||'<div class="muted">No pricing models found.</div>'}</div></div>
+    ${vClass(2,'Sets the labor levels and parts markup')}
     <div class="panel pad"><h3>3. Repair labor</h3>
       <p class="muted" style="margin:0 0 8px">A repair is labor plus parts. The diagnostic fee is charged only when the customer does not go ahead.</p>
       ${tiers.length?`<div class="choices"><button class="choice" data-a="tier" data-id="" aria-pressed="${!q.tier}"><b>No repair</b><span>Diagnostic fee only</span></button>
         ${tiers.map(t=>`<button class="choice" data-a="tier" data-id="${t.id}" aria-pressed="${t.id===q.tier}"><b>${esc(t.name)}</b><span>${money(t.price)}</span></button>`).join('')}</div>`
       :`<div class="notice">No labor levels are set for ${esc(m?m.name:'this class')} yet. ${isAdmin()?'Add them under Prices, top right.':'Ask an admin to add them.'}</div>`}</div>
-    <div class="panel pad"><h3>4. Parts</h3>
-      ${q.parts.map(vPart).join('')||'<div class="muted" style="margin-bottom:10px">No parts on this job yet.</div>'}
-      <div class="row" style="margin-top:6px"><button data-a="addpart">Add a part</button></div></div>
-    ${curTier()?`<div class="panel pad"><h3>5. Is the repair finished today?</h3>
-      <div class="choices"><button class="choice" data-a="sameday" data-v="0" aria-pressed="${!q.sameDay}"><b>Return visit needed</b><span>Collect a deposit today</span></button>
-        <button class="choice" data-a="sameday" data-v="1" aria-pressed="${!!q.sameDay}"><b>Finished today</b><span>Collect the full amount</span></button></div></div>`:''}
+    ${vParts(4)}
+    ${curTier()?vFinished(5):''}`}
+function vCommercial(){
+  const q=S.q,c=comCalc(),R=c.R;
+  const ch=(a,v,on,title,sub)=>`<button class="choice" data-a="${a}" data-v="${v}" aria-pressed="${on}"><b>${title}</b><span>${sub}</span></button>`;
+  return `<div class="panel pad"><h3>1. Visit</h3>
+      <div class="choices">${ch('visit','first',q.visit==='first','First visit','Full service call')}
+        ${ch('visit','return',q.visit==='return','Return visit with a part',money(R.ret)+' return charge')}
+        ${ch('visit','redo',q.visit==='redo','Return visit, our mistake','Wrong part or missed diagnosis. No trip charge')}</div>
+      ${q.visit==='return'?'<p class="muted" style="margin:8px 0 0">Send the customer the estimate and get it approved before going back.</p>':''}</div>
+    <div class="panel pad"><h3>2. When</h3>
+      <div class="choices">${ch('when','normal',q.when==='normal','Normal hours',(q.visit==='first'?money(R.call.normal)+' call, ':'')+money(R.hourly)+' an hour')}
+        ${ch('when','emergency',q.when==='emergency','Same-day emergency',(q.visit==='first'?money(R.call.emergency)+' call, ':'')+money(R.hourly)+' an hour')}
+        ${ch('when','after',q.when==='after','After hours',(q.visit==='first'?money(R.call.after)+' call, ':'')+money(R.afterHourly)+' an hour. After 6 pm or weekends')}</div></div>
+    ${vClass(3,'Sets the parts markup')}
+    <div class="panel pad"><h3>4. Labor</h3>
+      <p class="muted" style="margin:0 0 8px">${money(c.rate)} an hour${c.after?' after hours':''}. At least ${hrsText(R.min)}, then rounded up to the next ${R.step} minutes.</p>
+      <div class="choices">${ch('labor','1',!!q.labor,'Charge labor','Time on site')}${ch('labor','0',!q.labor,'No labor','Service call only')}</div>
+      ${q.labor?`<div class="row" style="margin-top:10px">
+        <label class="fld" style="flex:1 1 120px"><span>Hours on site</span><input data-k="hrs" value="${esc(q.hrs)}" inputmode="numeric" placeholder="0"></label>
+        <label class="fld" style="flex:1 1 120px"><span>Minutes</span><input data-k="mins" value="${esc(q.mins)}" inputmode="numeric" placeholder="0"></label></div>`:''}</div>
+    ${vParts(5)}
+    <div class="panel pad"><h3>6. Shipping</h3>
+      <p class="muted" style="margin:0 0 8px">What the supplier charges us to ship the parts. The customer pays it plus ${r2(R.handling*100)}% handling. Put it on the estimate before ordering, and offer ground or rush when rush costs a lot.</p>
+      <label class="fld" style="max-width:220px"><span>Shipping, our cost</span><input data-k="ship" value="${esc(q.ship)}" inputmode="decimal" placeholder="0.00"></label></div>
+    ${q.labor||q.parts.length||numOrNull(q.ship)?vFinished(7):''}`}
+
+function vMain(){
+  return `<div class="top"><h1 class="grow">Job pricing</h1>
+      ${isAdmin()?'<button data-a="prices">Prices</button>':''}</div>
+  <div class="wrap">
+    ${S.err?`<div class="notice bad">Could not load prices: ${esc(S.err)}</div>`:''}
+    <div class="panel pad"><h3>Customer type</h3>
+      <div class="choices"><button class="choice" data-a="kind" data-v="res" aria-pressed="${!isCom()}"><b>Residential</b><span>Home. Area fee and labor levels</span></button>
+        <button class="choice" data-a="kind" data-v="com" aria-pressed="${isCom()}"><b>Commercial</b><span>Business. Service call and hourly labor</span></button></div></div>
+    ${isCom()?vCommercial():vResidential()}
     <div id="totals">${vTotals()}</div>
     <div class="row"><button class="primary" data-a="copy">Copy summary</button><button data-a="${S.armed==='reset'?'reset':'armreset'}">${S.armed==='reset'?'Tap again to clear everything':'Start over'}</button>
       <span class="muted">Nothing here is saved. Copy the summary into the job notes.</span></div>
@@ -317,20 +384,31 @@ function dPrices(){
         <input style="flex:1 1 80px" data-z="${z.id}" data-zk="fee" value="${esc(z.fee)}" inputmode="decimal" aria-label="Diagnostic fee for ${esc(z.name)}">
         <input style="flex:2 1 150px" data-z="${z.id}" data-zk="days" value="${esc(z.days||'')}" aria-label="Usual days for ${esc(z.name)}"></div>`).join('')||'<div class="muted">No areas are set up yet.</div>'}
       <p class="muted">Each area has a fee and its usual days. The outlines come from the service area map; ask for a new import after the map changes.</p></div>
+    <div><h3>Commercial</h3>${!('com_call' in st)?`<p class="muted">Commercial jobs use the built-in rates: ${money(comRates().call.normal)} service call, ${money(comRates().call.emergency)} same-day emergency or after hours, ${money(comRates().ret)} return visit, ${money(comRates().hourly)} an hour (${money(comRates().afterHourly)} after hours), 1 hour minimum, 10% shipping handling. They can be changed here once the database settings are added.</p>`:(()=>{const R=comRates(),f=(k,label,v,w)=>`<label class="fld" style="flex:1 1 ${w||140}px"><span>${label}</span><input data-cs="${k}" value="${esc(v)}" inputmode="decimal"></label>`;
+      return `<div class="row">${f('com_call','Service call',R.call.normal)}${f('com_emergency_call','Same-day emergency call',R.call.emergency)}${f('com_after_hours_call','After-hours call',R.call.after)}${f('com_return_call','Return visit with a part',R.ret)}</div>
+      <div class="row" style="margin-top:8px">${f('com_hourly','Labor per hour',R.hourly)}${f('com_after_hours_mult','After-hours labor times',R.mult)}${f('com_min_minutes','Labor minimum (minutes)',R.min)}${f('com_step_minutes','Then round up to (minutes)',R.step)}</div>
+      <div class="row" style="margin-top:8px">${f('com_ship_handling','Shipping handling %',r2(R.handling*100))}</div>`})()}
+      <p class="muted"${'com_call' in st?'':' hidden'}>After-hours labor is the hourly rate times this number (1.5 means ${money(comRates().afterHourly)} an hour).</p></div>
     <p class="muted">Part markups are set in Part lookup, under Pricing models.</p></div>`}
 
 function summaryText(){
   const t=totals(),m=curModel(),tr=curTier(),L=[];
-  L.push(`Quote (${m?m.name:'no class chosen'})`);
+  if(t.com){const c=t.com;
+    L.push(`Commercial quote (${m?m.name:'no class chosen'}), ${c.whenName}`);
+    L.push(`${c.callName}: ${money(t.svc)}`);
+    if(c.billed)L.push(`Labor: ${hrsText(c.billed)} billed${c.noTime?' (minimum, no time entered)':' for '+hrsText(c.worked)+' on site'} at ${money(c.rate)} an hour: ${money(t.labor)}`);
+    else L.push('No labor charged');
+    if(c.ship)L.push(`Shipping: ${money(c.shipCost)} + ${r2(c.R.handling*100)}% handling = ${money(c.ship)}`);}
+  else{L.push(`Quote (${m?m.name:'no class chosen'})`);
   if(curZone())L.push(`Area: ${curZone().name}`);
-  if(tr)L.push(`Labor, ${tr.name}: ${money(t.labor)}`);else L.push(`No repair. Diagnostic fee: ${money(t.svc)}`);
+  if(tr)L.push(`Labor, ${tr.name}: ${money(t.labor)}`);else L.push(`No repair. Diagnostic fee: ${money(t.svc)}`);}
   S.q.parts.forEach(p=>{const pp=partPrice(p,m),q=Math.max(1,parseInt(p.qty,10)||1);
     L.push(`Part ${p.pn||'(no number)'}${p.desc?' '+p.desc:''}: ${pp.each==null?'NOT PRICED':(q>1?q+' x '+money(pp.each)+' = ':'')+money(pp.each*q)}`)});
   L.push(`Sales tax${t.rate==null?' (rate not set)':' '+r2(t.rate*1000)/1000+'%'}: card ${money(t.card.tax)}, check or cash ${money(t.cash.tax)}`);
   L.push(`Total by card: ${money(t.card.total)}`);
   L.push(`Total by check or cash (${r2(t.discPct*100)}% off): ${money(t.cash.total)}`);
   if(t.collected)L.push(`Already collected: ${money(t.collected)}`);
-  L.push(!t.repair?`Collect today: card ${money(t.card.today)}, check or cash ${money(t.cash.today)}`:S.q.sameDay?`Collect today, repair finished: card ${money(t.card.today)}, check or cash ${money(t.cash.today)}`
+  L.push(!t.repair||(t.com&&t.full&&!S.q.sameDay)?`Collect today: card ${money(t.card.today)}, check or cash ${money(t.cash.today)}`:S.q.sameDay?`Collect today, repair finished: card ${money(t.card.today)}, check or cash ${money(t.cash.today)}`
     :`Collect today (${r2(t.depPct*100)}% deposit): card ${money(t.card.today)}, check or cash ${money(t.cash.today)}. Balance on return: card ${money(t.card.later)}, check or cash ${money(t.cash.later)}`);
   return L.join('\n')}
 
@@ -343,11 +421,20 @@ const A={
   findzone:()=>findZone(),
   herezone:()=>hereZone(),
   sameday:d=>{S.q.sameDay=d.v==='1';saveDraft();render()},
+  kind:d=>{S.q.kind=d.v==='com'?'com':'res';
+    /* Commercial parts use the Commercial price class (priced from our cost); homes go back to the default class. */
+    const comModel=S.models.find(x=>/^commercial$/i.test(x.name)),cur=curModel();
+    if(isCom()&&comModel){S.q.model=comModel.id;S.q.tier=''}
+    else if(!isCom()&&cur&&comModel&&cur.id===comModel.id){S.q.model=(S.models.find(x=>x.is_default)||S.models[0]||{}).id||'';S.q.tier=''}
+    saveDraft();render()},
+  visit:d=>{S.q.visit=d.v;saveDraft();render()},
+  when:d=>{S.q.when=d.v;saveDraft();render()},
+  labor:d=>{S.q.labor=d.v==='1';saveDraft();render()},
   addpart:()=>{S.q.parts.push(blankPart());saveDraft();render();const n=document.querySelector(`[data-k="p${S.q.parts.length-1}.pn"]`);if(n)n.focus()},
   delpart:d=>{S.q.parts.splice(Number(d.i),1);saveDraft();render()},
   lookup:d=>lookupPart(Number(d.i)),
   armreset:()=>{S.armed='reset';render();setTimeout(()=>{if(S.armed==='reset'){S.armed=null;render()}},5000)},
-  reset:()=>{S.armed=null;const model=S.q.model;S.q=blankQuote();S.q.model=model;S.zaddr='';S.znote='';saveDraft();render();window.scrollTo(0,0)},
+  reset:()=>{S.armed=null;const model=S.q.model,kind=S.q.kind;S.q=blankQuote();S.q.model=model;S.q.kind=kind;S.zaddr='';S.znote='';saveDraft();render();window.scrollTo(0,0)},
   copy:async()=>{const txt=summaryText();try{await navigator.clipboard.writeText(txt);toast('Summary copied. Paste it into the job notes.')}catch(e){window.prompt('Copy this summary:',txt)}},
   prices:()=>{S.dlg='prices';renderDlg()},
   close:()=>{S.dlg=null;$('dlg').close()},
@@ -368,6 +455,7 @@ document.addEventListener('input',e=>{if(e.target.id==='zaddr'){S.zaddr=e.target
   saveDraft();
   if(k!=='tax'&&k!=='collected')$('totals').innerHTML=vTotals();});
 document.addEventListener('change',async e=>{const el=e.target,d=el.dataset||{};
+  if(d.k==='hrs'||d.k==='mins'||d.k==='ship')return;   /* the totals already follow the typing */
   if(d.k){if(/\.pn$/.test(d.k)){const p=S.q.parts[Number(d.k.match(/\d+/)[0])];if(p)p.pn=normPn(p.pn)}render();return}
   if(d.st){const pct=numOrNull(el.value);
     if(d.st==='tax_rate'&&pct!=null&&pct>0&&pct<1){toast('Enter the tax as a percentage: 8.25 for 8.25%.',true);renderDlg();return}
@@ -376,6 +464,14 @@ document.addEventListener('change',async e=>{const el=e.target,d=el.dataset||{};
     const {error}=await SB.from('pricing_settings').update({[d.st]:val}).eq('id',true);
     if(error){toast(error.message,true);renderDlg();return}
     S.settings[d.st]=val;if(d.st==='tax_rate')S.q.tax='';toast('Saved.');renderDlg();render();return}
+  if(d.cs){const v=numOrNull(el.value),k=d.cs,whole=/minutes/.test(k);
+    const pctK=k==='com_ship_handling';
+    const bad=v==null||(pctK&&v>100)||(k==='com_after_hours_mult'&&(v<1||v>5))||(whole&&(!Number.isInteger(v)||v>480||(k==='com_step_minutes'&&(v<1||v>120))));
+    if(bad){toast(k==='com_after_hours_mult'?'Enter a number from 1 to 5, like 1.5.':whole?'Enter whole minutes, like 60.':'Enter an amount, like 200.',true);renderDlg();return}
+    const val=pctK?Math.round(v*100)/10000:v;
+    const {error}=await SB.from('pricing_settings').update({[k]:val}).eq('id',true);
+    if(error){toast(error.message,true);renderDlg();return}
+    S.settings[k]=val;toast('Saved.');renderDlg();render();return}
   if(d.z){const z=S.zones.find(x=>x.id===d.z);if(!z)return;
     const val=d.zk==='fee'?numOrNull(el.value):el.value.trim();
     if(val==null){toast('Enter a fee, like 125.',true);renderDlg();return}
