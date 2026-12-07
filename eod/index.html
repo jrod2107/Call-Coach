@@ -68,6 +68,7 @@ textarea{resize:vertical;min-height:64px}
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="../config.js"></script>
 <script src="../auth.js"></script>
+<script src="office.js"></script>
 <script>
 /* End of day: each technician sums up the day's jobs before logging off.
 
@@ -79,7 +80,10 @@ textarea{resize:vertical;min-height:64px}
    "Daily summary" (office, managers, admins) shows every technician's day: who has sent a report, what each job
    came to, jobs still not marked finished in Housecall Pro, and balances owed.
 
-   Who may see and change what is decided by the database (see the end_of_day_reports migration), never by this page. */
+   "My bookings" (office staff) and "Office reports" (managers, admins) are the office end-of-day report, in office.js.
+
+   Who may see and change what is decided by the database (see the end_of_day_reports and office_eod_reports
+   migrations), never by this page. */
 const CFG=window.COACH_CONFIG||{};
 const DEMO=['localhost','127.0.0.1'].includes(location.hostname)&&/[?&]demo=1/.test(location.search);   /* stand-in data, local preview only */
 const DEMO_ROLE=(location.search.match(/[?&]as=(\w+)/)||[])[1]||'tech';
@@ -113,6 +117,9 @@ const S={session:null,me:null,aal:null,tab:'mine',date:todayCT(),jobs:[],rep:nul
 const allowed=()=>!!S.me&&['csr','admin','tech'].includes(S.me.role);
 const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
 const canReport=()=>!!S.me&&!!S.me.hcp_employee_id;
+const isManager=()=>!!S.me&&(S.me.role==='admin'||(S.me.role==='csr'&&!!S.me.manager));
+/* The tab a person lands on: technicians their report, office staff their bookings, admins the technicians' day. */
+const firstTab=()=>S.me.role==='tech'?'mine':S.me.role==='csr'?'obook':'sum';
 const locked=()=>!!S.rep&&S.rep.status==='sent';
 
 let toastTimer;
@@ -123,7 +130,7 @@ async function whoami(){S.me=await Auth.profile(S.session);Object.assign(S,await
 async function load(){
   if(DEMO){render();return}
   S.loading=true;S.err='';render();
-  try{if(S.tab==='mine')await loadMine();else await loadSummary()}
+  try{if(S.tab==='mine')await loadMine();else if(S.tab==='obook')await Office.loadMine();else if(S.tab==='osum')await Office.loadSum();else await loadSummary()}
   catch(e){S.err=e.message||String(e)}
   S.loading=false;render();
 }
@@ -246,9 +253,9 @@ async function send(force){
 
 /* ---------- views ---------- */
 function vTabs(){
-  if(!office()||!canReport())return '';
   const b=(t,l)=>`<button data-a="tab" data-t="${t}" aria-pressed="${S.tab===t}">${l}</button>`;
-  return `<div class="tabs">${b('sum','Daily summary')}${canReport()?b('mine','My report'):''}</div>`;
+  const list=[office()&&b('obook','My bookings'),canReport()&&b('mine','My tech report'),office()&&b('sum','Technicians\' day'),isManager()&&b('osum','Office reports')].filter(Boolean);
+  return list.length>1?`<div class="tabs">${list.join('')}</div>`:'';
 }
 function vDate(){
   return `<label class="fld" style="max-width:200px"><span>Day</span><input type="date" id="day" value="${esc(S.date)}" max="${esc(todayCT())}"></label>`;
@@ -365,13 +372,16 @@ function vSummary(){
     ${Object.entries(techs).sort().map(techBlock).join('')||`<div class="notice">No jobs on the schedule for ${esc(dayLabel(S.date))}.</div>`}`;
 }
 function vPage(){
-  if(S.tab==='sum'&&!office())S.tab='mine';
+  if(['sum','obook'].includes(S.tab)&&!office())S.tab='mine';
+  if(S.tab==='osum'&&!isManager())S.tab=firstTab();
+  const sub={mine:'Fill in each job, then send.',sum:'Every technician\'s day.',obook:'The jobs you booked today. Answer two questions on each, then send.',osum:'Every office report for the day.'}[S.tab];
+  const body={mine:vMine,sum:vSummary,obook:Office.vMine,osum:Office.vSum}[S.tab];
   return `<div class="wrap">
     <div class="head"><h1>End of day</h1><span class="grow"></span>${vDate()}
-      <p class="muted">${esc(dayLabel(S.date))}${S.tab==='mine'?'. Fill in each job, then send.':'. Every technician\'s day.'}</p></div>
+      <p class="muted">${esc(dayLabel(S.date))}. ${sub}</p></div>
     ${vTabs()}
     ${S.err?`<div class="notice bad">${esc(S.err)}</div>`:''}
-    ${S.loading?'<p class="muted">Loading…</p>':S.tab==='mine'?vMine():vSummary()}
+    ${S.loading?'<p class="muted">Loading…</p>':body()}
   </div>`;
 }
 function vNoAccess(){return `<div class="card"><h2>Waiting for access</h2><p>This account cannot open End of day. Ask Jake to set your role.</p><a class="btn" href="../home/">Go to Home</a></div>`}
@@ -384,6 +394,7 @@ function render(){
 
 /* ---------- events ---------- */
 document.addEventListener('click',async e=>{const el=e.target.closest('[data-a]');if(!el||el.disabled)return;const a=el.dataset.a;
+  if(a.startsWith('o-')){Office.click(el,a);return}
   if(a==='tab'){S.tab=el.dataset.t;load()}
   if(a==='pick'){const job=el.closest('[data-job]').dataset.job;
     await saveEntry(job,el.dataset.v==='covered'?{outcome:'covered',covered_by:el.dataset.c}:{[el.dataset.f]:el.dataset.v});
@@ -399,6 +410,7 @@ document.addEventListener('click',async e=>{const el=e.target.closest('[data-a]'
 document.addEventListener('change',e=>{
   if(e.target.id==='day'&&e.target.value){S.date=e.target.value;S.result=null;if(DEMO)demo();else load();return}
   if(e.target.id==='dayNote'){saveDayNote(e.target.value);return}
+  if(Office.change(e))return;
   const f=e.target.dataset&&e.target.dataset.f,j=e.target.closest&&e.target.closest('[data-job]');
   if(f&&j){const ent=S.ent[j.dataset.job];if(!ent||!ent.outcome){S.ent[j.dataset.job]={...(ent||{job_id:j.dataset.job,paid:'not_due'}),[f]:e.target.value};toast('Pick what happened too, so this saves.');return}
     saveEntry(j.dataset.job,{[f]:e.target.value})}
@@ -415,7 +427,8 @@ function demo(){
   const J=(n,h,name,city,type,desc,tech,st,bal)=>({id:'j'+n,hcp_job_id:'h'+n,job_number:String(7700+n),scheduled_start:at(h),customer_name:name,city,job_type:type,description:desc,tech_names:[tech],work_status:st||'scheduled',balance_cents:bal||0});
   S.me=DEMO_ROLE==='office'?{id:'m',display_name:'Demo Manager',email:'demo@example.com',role:'csr',manager:true,hcp_employee_id:null}
     :{id:'t1',display_name:'Tech One',email:'tech@example.com',role:'tech',hcp_employee_id:'pro_1'};
-  S.aal='aal2';S.tab=office()?'sum':'mine';
+  if(DEMO_ROLE==='csr')S.me={id:'u1',display_name:'Demo CSR',email:'csr@example.com',role:'csr',manager:false,hcp_employee_id:null};
+  S.aal='aal2';S.tab=(location.search.match(/[?&]tab=(\w+)/)||[])[1]||firstTab();Office.demo();
   const all=[J(1,9,'Sample Customer A','Kyle','Refrigerator','Not cooling','Tech One','complete unrated'),
     J(2,11,'Sample Customer B','Buda','Dryer','No heat','Tech One','complete unrated',8900),
     J(3,14,'Sample Customer C','San Marcos','Dishwasher','Not draining','Tech One','in progress'),
@@ -434,7 +447,7 @@ function demo(){
 
 async function start(){
   render();
-  if(S.session&&allowed()&&S.aal==='aal2'){S.tab=office()?'sum':'mine';load()}
+  if(S.session&&allowed()&&S.aal==='aal2'){S.tab=firstTab();load()}
 }
 (async function boot(){
   if(DEMO){demo();return}

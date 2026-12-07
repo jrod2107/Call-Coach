@@ -47,6 +47,9 @@ This file is public (the repository is public). Never put secrets, customer deta
 - Housecall Pro is still the source of truth for jobs and customers. The Jobs page is a read-only copy,
   refreshed every 10 minutes (hourly for the last 60 days). The only write-back is the End of day report: it adds
   each technician's job notes to the job in Housecall Pro (server function `eod-send`). Nothing else writes back yet.
+- The End of day page also holds the office report: each CSR confirms the jobs they booked today (from their intakes,
+  matched by `intakes.booked_by`, which the database fills with the signed-in account) as New, Reschedule or Callback,
+  and server function `office-eod-send` posts a summary to Customer Watch. Code in `eod/office.js`.
 - Roles live in `profiles`: `admin`, `csr` (office), `tech`, `stock`, `pending`. Manager is `csr` with
   `manager = true`. Parts lead is `csr` with `parts_lead = true`: it can cancel a part, receive supplier invoices
   and see the intake "Other" lists, nothing else a manager can. Senior technician is `tech` with `senior = true`.
