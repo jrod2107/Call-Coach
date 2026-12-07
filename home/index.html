@@ -131,20 +131,22 @@ async function load(){
 }
 /* Today's visits for this person, and today's End of day report. The database only returns this person's own
    report, and only jobs they may see; job data needs the 6-digit code. */
+/* One row per visit comes back; two visits to the same job on one day count as one job. */
+const onePerJob=a=>a.filter((x,i)=>a.findIndex(y=>y.id===x.id)===i);
 async function loadDay(){
   S.day=null;if(!hasDay())return;
   if(!coded()){S.day={locked:true};render();return}
   try{
     const d=todayCT();
     const [j,r]=await Promise.all([
-      SB.from('jobs').select('id,job_number,customer_name,city,job_type,work_status,scheduled_start,scheduled_end,arrival_window')
+      SB.from('job_visit_list').select('id,job_number,customer_name,city,job_type,work_status,scheduled_start,scheduled_end,arrival_window')
         .is('deleted_at',null).is('canceled_at',null).contains('tech_hcp_ids',[S.me.hcp_employee_id])
         .gte('scheduled_start',dayStart(d)).lt('scheduled_start',dayStart(nextDay(d))).order('scheduled_start').limit(100),
       SB.from('eod_reports').select('id,status,sent_at').eq('user_id',S.me.id).eq('work_date',d).maybeSingle()]);
     if(j.error)throw j.error;
     let filled=0;
     if(!r.error&&r.data&&r.data.status!=='sent'){const e=await SB.from('eod_job_entries').select('id',{count:'exact',head:true}).eq('report_id',r.data.id);filled=e.count||0}
-    S.day={jobs:j.data||[],rep:r.error?null:r.data,eodErr:!!r.error,filled};
+    S.day={jobs:onePerJob(j.data||[]),rep:r.error?null:r.data,eodErr:!!r.error,filled};
   }catch(e){S.day={err:e.message||String(e)}}
   render();
 }

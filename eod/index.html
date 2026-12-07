@@ -129,10 +129,11 @@ async function load(){
 }
 const JOB_COLS='id,hcp_job_id,job_number,customer_name,city,job_type,description,work_status,scheduled_start,completed_at,total_cents,balance_cents,tech_names,tech_hcp_ids';
 async function dayJobs(onlyMine){
-  let q=SB.from('jobs').select(JOB_COLS).is('deleted_at',null).is('canceled_at',null)
+  /* One row per visit (job_visit_list), so a return visit on an older job is listed on the day it happens. */
+  let q=SB.from('job_visit_list').select(JOB_COLS).is('deleted_at',null).is('canceled_at',null)
     .gte('scheduled_start',dayStart(S.date)).lt('scheduled_start',dayStart(nextDay(S.date))).order('scheduled_start');
   if(onlyMine)q=q.contains('tech_hcp_ids',[S.me.hcp_employee_id]);
-  const {data,error}=await q.limit(500);if(error)throw error;return data||[];
+  const {data,error}=await q.limit(500);if(error)throw error;const a=data||[];return a.filter((x,i)=>a.findIndex(y=>y.id===x.id)===i);
 }
 async function loadMine(){
   if(!canReport()){S.jobs=[];S.rep=null;S.ent={};return}
