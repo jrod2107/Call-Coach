@@ -12,8 +12,10 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 // the job list is asked for every job whose schedule overlaps the range (starts before its end, ends after its
 // start). Each job's visits go to job_visits: one visit made from the job's own schedule, or, when the schedule
 // spans more than 8 hours, the visits read one by one from Housecall Pro. A job's old visit rows are replaced
-// on every run that reads it, so a removed or moved visit disappears from the site too. Contact details and notes go to job_private, which no signed-in user
-// can read directly; see job_details() in the migration.
+// on every run that reads it, so a removed or moved visit disappears from the site too.
+//
+// Contact details and notes go to job_private, which no signed-in user can read directly; see job_details()
+// in the migration.
 //
 // Secrets: HCP_API_KEY (shared with the hcp function). SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY and
 // SUPABASE_ANON_KEY are provided by the platform.
