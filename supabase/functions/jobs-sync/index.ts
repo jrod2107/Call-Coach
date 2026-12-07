@@ -94,7 +94,11 @@ async function visitsOf(j: Row): Promise<Visit[] | null> {
   try {
     const r = await hcpGet(`/jobs/${enc(String(j.id))}/appointments`);
     appts = (Array.isArray(r.appointments) ? r.appointments : []) as Row[];
-  } catch { return null; }
+  } catch (e) {
+    // Housecall Pro answers 404 for the visits of some jobs; those keep the job's own schedule as one visit.
+    // Any other failure leaves the job's old visit rows alone until the next run.
+    return /\b404\b/.test((e as Error).message) ? [single] : null;
+  }
   const out: Visit[] = [];
   for (const a of appts) {
     const s = ts(a.start_time);
