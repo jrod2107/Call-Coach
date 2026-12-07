@@ -119,6 +119,70 @@ body.online .hchip{display:inline-block}
 .hmsg.ok{font-size:16px;font-weight:800;background:#ecfdf5;border-top:2px solid #059669;padding:12px 18px}
 .hmsg.bad{background:#fef2f2;border-top:2px solid #dc2626;padding:12px 18px}
 .btn.hcp:disabled{background:#d1d5db;color:#6b7280}
+
+/* Dark view (shell.js sets data-theme from each person's choice or the device setting).
+   The page content lives in the database, so its few inline colours are matched here by id. */
+html[data-theme="dark"] body{background:#0f1419;color:#e5e9ee}
+html[data-theme="dark"] .header{background:linear-gradient(135deg,#1b2f6b 0%,#162552 100%);box-shadow:0 2px 8px rgba(0,0,0,.5)}
+html[data-theme="dark"] .feechip{background:#e5e9ee;color:#162552}
+html[data-theme="dark"] select.csr{background:#e5e9ee}
+html[data-theme="dark"] .panel,html[data-theme="dark"] .sec,html[data-theme="dark"] .modal,html[data-theme="dark"] #login form{background:#182029;box-shadow:0 1px 3px rgba(0,0,0,.4)}
+html[data-theme="dark"] .psec,html[data-theme="dark"] .center h2,html[data-theme="dark"] .modal h3{border-color:#2c3a47}
+html[data-theme="dark"] .center h2{background:#1e2833;color:#e5e9ee}
+html[data-theme="dark"] .center h2 .done,html[data-theme="dark"] .checklist li.ok,html[data-theme="dark"] .copied{color:#5fd39b}
+html[data-theme="dark"] .ptitle,html[data-theme="dark"] .hsub,html[data-theme="dark"] .checklist li,html[data-theme="dark"] #login .alt{color:#9aa6b2}
+html[data-theme="dark"] .fgrp label,html[data-theme="dark"] #login label,html[data-theme="dark"] .forcebox .flbl{color:#c3ccd5}
+html[data-theme="dark"] .fgrp input,html[data-theme="dark"] .fgrp textarea,html[data-theme="dark"] .fgrp select,html[data-theme="dark"] textarea.qtext,html[data-theme="dark"] .hsearch,html[data-theme="dark"] #login input,html[data-theme="dark"] .forcebox textarea{background:#0f1419;color:#e5e9ee;border-color:#334452}
+html[data-theme="dark"] .fgrp input:focus,html[data-theme="dark"] .fgrp textarea:focus{border-color:#5b8def;box-shadow:0 0 0 3px rgba(91,141,239,.25)}
+html[data-theme="dark"] .q .qt{color:#eef1f4}
+html[data-theme="dark"] .q .qt .req,html[data-theme="dark"] .missing{color:#f58b80}
+html[data-theme="dark"] .opt{background:#1e2833;border-color:#3a4a59;color:#d5dce3}
+html[data-theme="dark"] .opt:hover{border-color:#5b8def;background:#1d2b45}
+html[data-theme="dark"] .opt.sel{background:#2f5fd0;border-color:#2f5fd0;color:#fff}
+html[data-theme="dark"] .note{background:#33290f;border-left-color:#d99a1e;color:#f3dca0}
+html[data-theme="dark"] .note.safety{background:#3a1715;border-left-color:#e5554a;color:#fbc6c0}
+html[data-theme="dark"] .note.script{background:#172540;border-left-color:#5b8def;color:#c9dafc}
+html[data-theme="dark"] .subq{border-left-color:#2b3d5c}
+html[data-theme="dark"] .checklist li .dot{border-color:#4a5a69}
+html[data-theme="dark"] .checklist li.ok .dot{background:#2fa36b;border-color:#2fa36b}
+html[data-theme="dark"] .faqq{border-bottom-color:#25313c}
+html[data-theme="dark"] .faqq .fq,html[data-theme="dark"] .hlink{color:#8fb0ff}
+html[data-theme="dark"] .faqq .fa,html[data-theme="dark"] .hm{color:#b3bdc7}
+html[data-theme="dark"] .actions{background:#182029;border-top-color:#2c3a47}
+html[data-theme="dark"] .btn.go:disabled,html[data-theme="dark"] .btn.go.blocked,html[data-theme="dark"] .btn.hcp:disabled{background:#2c3a47;color:#8a96a2}
+html[data-theme="dark"] .btn.plain{background:#2c3a47;color:#e5e9ee}
+html[data-theme="dark"] .reqtag{background:#4a1d1a;color:#fbb4ac}
+html[data-theme="dark"] .qerr{color:#f58b80}
+html[data-theme="dark"] .qmiss{outline-color:#e5554a;background:#2e1514}
+html[data-theme="dark"] .fgrp.qmiss input,html[data-theme="dark"] select.qmiss{border-color:#e5554a}
+html[data-theme="dark"] .modal pre{background:#0f1419;color:#e5e9ee}
+html[data-theme="dark"] .modal .mfoot{border-top-color:#2c3a47}
+html[data-theme="dark"] #login h2{color:#c9dafc}
+html[data-theme="dark"] #loginMsg{color:#f58b80}
+html[data-theme="dark"] #loginMsg.ok{color:#5fd39b}
+html[data-theme="dark"] .hlist{background:#121a22;border-color:#2c3a47}
+html[data-theme="dark"] .hlist::-webkit-scrollbar-thumb{background:#4a5a69}
+html[data-theme="dark"] .hlist::-webkit-scrollbar-track{background:#1e2833}
+html[data-theme="dark"] .hcard{border-color:#2c3a47}
+html[data-theme="dark"] .hcard.sel{border-color:#5b8def;background:#1d2b45}
+html[data-theme="dark"] .hjob{border-top-color:#2c3a47}
+html[data-theme="dark"] .hdays{background:#2c3a47;color:#e5e9ee}
+html[data-theme="dark"] .hdays.warm{background:#5a4210;color:#fde68a}
+html[data-theme="dark"] .hmsg.ok{color:#5fd39b;background:#10291d;border-top-color:#2fa36b}
+html[data-theme="dark"] .hmsg.bad{color:#f58b80;background:#2e1514;border-top-color:#e5554a}
+html[data-theme="dark"] .missbox{background:#2e1514;border-color:#e5554a;color:#fbc6c0}
+html[data-theme="dark"] .missgo{background:#182029;border-color:#7a3530;color:#fbb4ac}
+html[data-theme="dark"] .missgo:hover{background:#3a1715}
+html[data-theme="dark"] .forcebox{border-top-color:#7a3530}
+html[data-theme="dark"] #addrSugg{background:#182029!important;border-color:#334452!important}
+html[data-theme="dark"] #addrSugg button{background:#182029!important;color:#e5e9ee!important;border-bottom-color:#2c3a47!important}
+html[data-theme="dark"] #addrSugg button:hover,html[data-theme="dark"] #addrSugg button:focus{background:#1d2b45!important}
+html[data-theme="dark"] #addrSugg span,html[data-theme="dark"] #addrSugg div{color:#9aa6b2!important}
+html[data-theme="dark"] #addrOffNote{background:#33290f!important;border-color:#d99a1e!important;color:#f3dca0!important}
+html[data-theme="dark"] #zoneBtn{color:#c9dafc!important;border-color:#5b8def!important}
+html[data-theme="dark"] [style*="color:#4b5563"]{color:#b3bdc7!important}
+html[data-theme="dark"] [style*="color:#b45309"]{color:#f0b962!important}
+html[data-theme="dark"] [style*="background:#fff"]{background:#1e2833!important}
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="../config.js"></script>

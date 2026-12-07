@@ -82,6 +82,9 @@ This file is public (the repository is public). Never put secrets, customer deta
   End of day, which are also their phone bar) and then "More" for the rest. Home is their Tech Home: today's
   visits, the End of day status and their parts. Each person can reorder their own menu in Settings, under My menu;
   that order is kept on the device and never changes which pages a role can open.
+- Light or dark view is each person's choice (Settings, My account, or the button at the bottom of the menu), kept on
+  the device. `shell.js` sets `<html data-theme="light|dark">` before the page draws; dark colours go under
+  `[data-theme="dark"]`, never `@media (prefers-color-scheme)`, so the choice wins over the device setting.
 - Settings in one place, split into "My account" and "Company settings" (admins).
 - Each role sees only what it can use, and the database enforces the same thing.
 - List beside detail on wide screens; list, then detail with a back button, on phones.
