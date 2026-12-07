@@ -5,9 +5,17 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 // x-sync-token header. An admin can also run it from the Jobs page ("Sync now"), optionally with a date range
 // to bring in older jobs: { "from": "2026-01-01", "to": "2026-03-01" }.
 //
-// Each run reads jobs scheduled from 7 days back to 45 days ahead, plus the 100 most recently created
-// (which catches unscheduled jobs). Contact details and notes go to job_private, which no signed-in user
-// can read directly; see job_details() in the migration.
+// Each run reads every job with a visit between 7 days back and 45 days ahead, plus the 100 most recently
+// created (which catches unscheduled jobs).
+//
+// Visits: Housecall Pro gives a job one schedule running from its FIRST visit to the end of its LAST visit, so
+// the job list is asked for every job whose schedule overlaps the range (starts before its end, ends after its
+// start). Each job's visits go to job_visits: one visit made from the job's own schedule, or, when the schedule
+// spans more than 8 hours, the visits read one by one from Housecall Pro. A job's old visit rows are replaced
+// on every run that reads it, so a removed or moved visit disappears from the site too.
+//
+// Contact details and notes go to job_private, which no signed-in user can read directly; see job_details()
+// in the migration.
 //
 // Secrets: HCP_API_KEY (shared with the hcp function). SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY and
 // SUPABASE_ANON_KEY are provided by the platform.
@@ -17,6 +25,8 @@ const SB_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 const ANON = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
 const MAX_PAGES = 12;     // 100 jobs a page; a run stops here and says so
+const MULTI_VISIT_MS = 8 * 36e5;   // a schedule longer than this is read visit by visit
+const VISIT_FETCHES_AT_ONCE = 4;
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -55,13 +65,53 @@ async function isAdmin(req: Request): Promise<boolean> {
   return rows.length === 1 && rows[0].role === "admin";
 }
 
-async function hcpJobs(query: string): Promise<{ jobs: Row[]; totalPages: number }> {
+async function hcpGet(path: string): Promise<Row> {
   const key = Deno.env.get("HCP_API_KEY");
   if (!key) throw new Error("HCP_API_KEY is not set");
-  const r = await fetch(`${HCP_BASE}/jobs?${query}`, { headers: { Authorization: `Token ${key}`, Accept: "application/json" } });
+  const r = await fetch(`${HCP_BASE}${path}`, { headers: { Authorization: `Token ${key}`, Accept: "application/json" } });
   if (!r.ok) throw new Error(`Housecall Pro returned ${r.status}`);
-  const j = (await r.json()) as Row;
+  return (await r.json()) as Row;
+}
+
+async function hcpJobs(query: string): Promise<{ jobs: Row[]; totalPages: number }> {
+  const j = await hcpGet(`/jobs?${query}`);
   return { jobs: Array.isArray(j.jobs) ? (j.jobs as Row[]) : [], totalPages: Number(j.total_pages) || 1 };
+}
+
+type Visit = { id: string; start_at: string; end_at: string | null; arrival_window: number | null; tech_hcp_ids: string[]; tech_names: string[] };
+const empName = (e: Row) => [e.first_name, e.last_name].map((x) => String(x ?? "").trim()).filter(Boolean).join(" ");
+
+// The visits of one job. null means "could not read them": the job's old visit rows are then left alone.
+async function visitsOf(j: Row): Promise<Visit[] | null> {
+  const sch = (j.schedule || {}) as Row;
+  const start = ts(sch.scheduled_start), end = ts(sch.scheduled_end);
+  if (!start) return [];
+  const emps = (Array.isArray(j.assigned_employees) ? j.assigned_employees : []) as Row[];
+  const ids = emps.map((e) => String(e.id || "")).filter(Boolean), names = emps.map(empName).filter(Boolean);
+  const single: Visit = { id: `job:${j.id}`, start_at: start, end_at: end, arrival_window: int(sch.arrival_window), tech_hcp_ids: ids, tech_names: names };
+  if (!end || Date.parse(end) - Date.parse(start) <= MULTI_VISIT_MS) return [single];
+  let appts: Row[];
+  try {
+    const r = await hcpGet(`/jobs/${enc(String(j.id))}/appointments`);
+    appts = (Array.isArray(r.appointments) ? r.appointments : []) as Row[];
+  } catch (e) {
+    // Housecall Pro answers 404 for the visits of some jobs; those keep the job's own schedule as one visit.
+    // Any other failure leaves the job's old visit rows alone until the next run.
+    return /\b404\b/.test((e as Error).message) ? [single] : null;
+  }
+  const out: Visit[] = [];
+  for (const a of appts) {
+    const s = ts(a.start_time);
+    if (!a.id || !s) continue;
+    const on = (Array.isArray(a.dispatched_employees_ids) ? a.dispatched_employees_ids : []).map((x) => String(x));
+    const mine = emps.filter((e) => on.includes(String(e.id || "")));
+    out.push({
+      id: String(a.id), start_at: s, end_at: ts(a.end_time), arrival_window: int(a.arrival_window_minutes),
+      tech_hcp_ids: mine.length ? mine.map((e) => String(e.id)) : on.length ? on : ids,
+      tech_names: mine.length ? mine.map(empName).filter(Boolean) : names,
+    });
+  }
+  return out.length ? out : [single];
 }
 
 function toRows(j: Row) {
@@ -136,25 +186,28 @@ Deno.serve(async (req: Request) => {
   const to = ranged ? new Date(body.to + "T23:59:59Z") : new Date(now + 45 * day);
 
   const seen = new Map<string, ReturnType<typeof toRows>>();
+  const raw = new Map<string, Row>();
   let pages = 0, capped = false;
   try {
     for (let page = 1; ; page++) {
       if (pages >= MAX_PAGES) { capped = true; break; }
-      const r = await hcpJobs(`scheduled_start_min=${enc(from.toISOString())}&scheduled_start_max=${enc(to.toISOString())}&page=${page}&page_size=100`);
+      // Every job with a schedule overlapping the range, so a return visit on an older job is included.
+      const r = await hcpJobs(`scheduled_end_min=${enc(from.toISOString())}&scheduled_start_max=${enc(to.toISOString())}&page=${page}&page_size=100`);
       pages++;
-      for (const j of r.jobs) if (j && j.id) seen.set(String(j.id), toRows(j));
+      for (const j of r.jobs) if (j && j.id) { seen.set(String(j.id), toRows(j)); raw.set(String(j.id), j); }
       if (page >= r.totalPages || !r.jobs.length) break;
     }
     if (!ranged) {
       const r = await hcpJobs("page=1&page_size=100&sort_by=created_at&sort_direction=desc");
       pages++;
-      for (const j of r.jobs) if (j && j.id) seen.set(String(j.id), toRows(j));
+      for (const j of r.jobs) if (j && j.id) { seen.set(String(j.id), toRows(j)); raw.set(String(j.id), j); }
     }
   } catch (e) {
     return json({ error: (e as Error).message }, 502);
   }
 
   const all = [...seen.values()];
+  const jobIds = new Map<string, string>();   // Housecall Pro job id -> site job id
   let saved = 0;
   try {
     for (let i = 0; i < all.length; i += 200) {
@@ -163,6 +216,7 @@ Deno.serve(async (req: Request) => {
         method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=representation" }, body: JSON.stringify(chunk.map((c) => c.job)),
       });
       const idOf = new Map(rows.map((r) => [String(r.hcp_job_id), String(r.id)]));
+      for (const [k, v] of idOf) jobIds.set(k, v);
       const withNotes: Row[] = [], without: Row[] = [];
       for (const c of chunk) {
         const job_id = idOf.get(c.job.hcp_job_id); if (!job_id) continue;
@@ -173,13 +227,32 @@ Deno.serve(async (req: Request) => {
       }
       saved += rows.length;
     }
+    // Visits. A few jobs are read at a time; a job whose visits could not be read keeps its old rows.
+    const list = [...raw.entries()].filter(([id]) => jobIds.has(id));
+    let visitRows = 0, visitFails = 0;
+    for (let i = 0; i < list.length; i += VISIT_FETCHES_AT_ONCE) {
+      const part = list.slice(i, i + VISIT_FETCHES_AT_ONCE);
+      const got = await Promise.all(part.map(([, j]) => visitsOf(j)));
+      const done: string[] = [], rows: Row[] = [], now = new Date().toISOString();
+      part.forEach(([id], k) => {
+        const v = got[k];
+        if (v === null) { visitFails++; return; }
+        const job_id = jobIds.get(id)!;
+        done.push(job_id);
+        for (const x of v) rows.push({ ...x, job_id, synced_at: now });
+      });
+      if (done.length) await db(`job_visits?job_id=in.(${done.join(",")})`, { method: "DELETE", headers: { Prefer: "return=minimal" } });
+      if (rows.length) await db("job_visits?on_conflict=id", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(rows) });
+      visitRows += rows.length;
+    }
+
     // Link site accounts to their Housecall Pro employee by exact email, so a technician sees their own jobs.
     const staff = new Map<string, string>();
     for (const c of all) for (const s of c.staff) staff.set(s.email, s.id);
     for (const [email, id] of staff) {
       await db(`profiles?email=eq.${enc(email)}&hcp_employee_id=is.null`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ hcp_employee_id: id }) });
     }
-    const summary = { at: new Date().toISOString(), jobs: saved, pages, capped, range: ranged ? `${body.from} to ${body.to}` : "rolling" };
+    const summary = { at: new Date().toISOString(), jobs: saved, visits: visitRows, visit_errors: visitFails, pages, capped, range: ranged ? `${body.from} to ${body.to}` : "rolling" };
     await db("collector_config?on_conflict=key", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify({ key: "jobs_last_sync", value: JSON.stringify(summary), updated_at: new Date().toISOString() }) });
     return json({ ok: true, ...summary });
   } catch (e) {

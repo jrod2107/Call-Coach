@@ -99,8 +99,9 @@ a.stop:hover{background:var(--sunk)}
 <script src="../intake/schedule-settings.js"></script>
 <script src="../intake/route.js"></script>
 <script>
-/* Schedule: the Housecall Pro schedule, read from the site's own copy of the jobs (table jobs, filled by the
-   jobs-sync function). It only reads. The database decides who sees what, exactly as on the Jobs page: office
+/* Schedule: the Housecall Pro schedule, read from the site's own copy of the jobs, one row per visit
+   (job_visit_list: table job_visits joined to jobs, both filled by the jobs-sync function). A job with a
+   return visit shows on each visit's day. It only reads. The database decides who sees what, exactly as on the Jobs page: office
    and senior technicians see every job, a technician their own, and nobody without the two-step sign-in sees any.
    Clicking a job opens it on the Jobs page, where opening contact details is recorded. Times are Central. */
 const CFG=window.COACH_CONFIG||{};
@@ -134,8 +135,8 @@ async function load(force){
   const wk=weekStart(S.day);
   if(!force&&wk===S.week){render();return}
   S.loading=true;render();
-  const {data,error}=await SB.from('jobs')
-    .select('id,job_number,description,work_status,scheduled_start,scheduled_end,arrival_window,tech_names,customer_name,city,job_type,synced_at')
+  const {data,error}=await SB.from('job_visit_list')
+    .select('id,visit_id,visit_number,visit_count,job_number,description,work_status,scheduled_start,scheduled_end,arrival_window,tech_names,customer_name,city,job_type,synced_at')
     .is('deleted_at',null).gte('scheduled_start',addDays(wk,-1)+'T00:00:00Z').lt('scheduled_start',addDays(wk,8)+'T12:00:00Z')
     .order('scheduled_start').limit(3000);
   if(wk!==weekStart(S.day))return;   /* the person moved on while this was loading */
@@ -147,6 +148,7 @@ const days=()=>Array.from({length:7},(_,i)=>addDays(weekStart(S.day),i));
 const shown=()=>S.jobs.filter(j=>S.showCancelled||!cancelled(j));
 const techsOf=j=>Array.isArray(j.tech_names)&&j.tech_names.length?j.tech_names:[NOBODY];
 const techList=jobs=>[...new Set(jobs.flatMap(techsOf))].sort((a,b)=>(a===NOBODY)-(b===NOBODY)||a.localeCompare(b));
+const visitNo=j=>j.visit_count>1?`Visit ${j.visit_number} of ${j.visit_count}`:'';
 const link=j=>j.job_number?`../jobs/#find=${encodeURIComponent(j.job_number)}`:'../jobs/';
 
 function vWeek(){
@@ -158,7 +160,7 @@ function vWeek(){
     ${T.map(t=>{const mine=J.filter(j=>techsOf(j).includes(t));
       return `<div class="who" role="rowheader">${esc(t)}<span>${mine.length} this week</span></div>`
         +D.map(d=>`<div class="cell${d===td?' today':''}" role="cell">${mine.filter(j=>j.day===d).map(j=>{const s=st(j);
-          return `<a class="job ${s[1]}" href="${link(j)}" title="${esc([j.job_number?'Job '+j.job_number:'',j.job_type,cut(j.description,160)].filter(Boolean).join(' · '))}"><b>${esc(windowOf(j))}</b><span class="nm">${esc(j.customer_name||'No name')}</span><span class="muted nm">${esc(j.city||'')}</span><span class="st">${esc(s[0])}</span></a>`}).join('')}</div>`).join('')}).join('')}
+          return `<a class="job ${s[1]}" href="${link(j)}" title="${esc([j.job_number?'Job '+j.job_number:'',visitNo(j),j.job_type,cut(j.description,160)].filter(Boolean).join(' · '))}"><b>${esc(windowOf(j))}</b><span class="nm">${esc(j.customer_name||'No name')}</span><span class="muted nm">${esc(j.city||'')}</span><span class="st">${esc(s[0])}${visitNo(j)?' · '+esc(visitNo(j)):''}</span></a>`}).join('')}</div>`).join('')}).join('')}
   </div></div>`;
 }
 function vDay(){
@@ -167,7 +169,7 @@ function vDay(){
   return `<div class="panel dy">${T.map(t=>{const mine=J.filter(j=>techsOf(j).includes(t));
     return `<h2>${esc(t)}<span>${mine.length} ${mine.length===1?'job':'jobs'}</span></h2>`+mine.map(j=>{const s=st(j);
       return `<a class="row" href="${link(j)}"><span class="t">${esc(windowOf(j))}</span>
-        <span class="m"><b>${esc(j.customer_name||'No name')}</b>${j.city?' · '+esc(j.city):''}${j.job_number?` <span class="mono muted">Job ${esc(j.job_number)}</span>`:''}<br>
+        <span class="m"><b>${esc(j.customer_name||'No name')}</b>${j.city?' · '+esc(j.city):''}${j.job_number?` <span class="mono muted">Job ${esc(j.job_number)}</span>`:''}${visitNo(j)?` <span class="muted">· ${esc(visitNo(j))}</span>`:''}<br>
         <span class="muted">${esc(cut([j.job_type,j.description].filter(Boolean).join(': '),150))}</span></span>
         <span><span class="pill ${s[1]}">${esc(s[0])}</span></span></a>`}).join('')}).join('')}</div>`;
 }

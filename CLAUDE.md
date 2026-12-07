@@ -47,6 +47,10 @@ This file is public (the repository is public). Never put secrets, customer deta
 - Housecall Pro is still the source of truth for jobs and customers. The Jobs page is a read-only copy,
   refreshed every 10 minutes (hourly for the last 60 days). The only write-back is the End of day report: it adds
   each technician's job notes to the job in Housecall Pro (server function `eod-send`). Nothing else writes back yet.
+- A job can have several visits. Housecall Pro gives each job one schedule from its first visit to the end of its
+  last, so the sync also keeps every visit in `job_visits` (read through the view `job_visit_list`, one row per visit,
+  same access rules as jobs). Schedule, Tech Home and End of day read visits; pages that need "when is this job"
+  per day should too.
 - Roles live in `profiles`: `admin`, `csr` (office), `tech`, `stock`, `pending`. Manager is `csr` with
   `manager = true`. Parts lead is `csr` with `parts_lead = true`: it can cancel a part, receive supplier invoices
   and see the intake "Other" lists, nothing else a manager can. Senior technician is `tech` with `senior = true`.
