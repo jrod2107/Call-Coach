@@ -51,6 +51,12 @@ This file is public (the repository is public). Never put secrets, customer deta
   last, so the sync also keeps every visit in `job_visits` (read through the view `job_visit_list`, one row per visit,
   same access rules as jobs). Schedule, Tech Home and End of day read visits; pages that need "when is this job"
   per day should too.
+- Route suggestions: the Schedule page's Route view can suggest a shorter order for one technician's day
+  (`schedule/suggest.js`). It only suggests; nothing changes in Housecall Pro. Rules: stops stay in their half
+  of the day, pinned stops keep their place and time, calendar blocks are walls, and each stop is checked
+  against the customer's arrival window (not the 1-hour calendar block); a later window means "confirm with the
+  customer". Drive times come from Google (server function `route-times`, map positions only, office roles with
+  the 6-digit code); without Google it falls back to the straight-line estimate and says so.
 - Roles live in `profiles`: `admin`, `csr` (office), `tech`, `stock`, `pending`. Manager is `csr` with
   `manager = true`. Parts lead is `csr` with `parts_lead = true`: it can cancel a part, receive supplier invoices
   and see the intake "Other" lists, nothing else a manager can. Senior technician is `tech` with `senior = true`.
