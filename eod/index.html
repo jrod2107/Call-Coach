@@ -108,7 +108,7 @@ const needsOffice=e=>!!String(e.close_out||'').trim()||(e.outcome!=='covered'&&(
 
 const PART_OPEN=['need_to_order','ordered','backordered','shipped','received'];
 const PART_WORD={need_to_order:'Need to order',ordered:'Ordered',backordered:'Backordered',shipped:'Shipped',received:'Received'};
-const S={session:null,me:null,aal:null,tab:'mine',date:todayCT(),jobs:[],rep:null,ent:{},parts:[],notes:{},showOffice:{},warnParts:false,co:{},iAmLead:false,
+const S={session:null,me:null,aal:null,tab:'mine',date:todayCT(),jobs:[],rep:null,ent:{},parts:[],notes:{},showOffice:{},warnParts:false,co:{},iAmLead:false,upd:{},updOpen:{},
   sum:{jobs:[],reps:[],ents:[]},loading:false,err:'',busy:false,result:null};
 const allowed=()=>!!S.me&&['csr','admin','tech'].includes(S.me.role);
 const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
@@ -149,6 +149,37 @@ async function loadMine(){
   if(S.jobs.length){const c=await SB.rpc('eod_co_techs',{p_date:S.date,p_jobs:S.jobs.map(j=>j.id)});if(c.error)throw c.error;
     for(const x of c.data||[])(S.co[x.job_id]=S.co[x.job_id]||[]).push(x)}
   const me=await SB.from('profiles').select('lead_tech').eq('id',S.me.id).maybeSingle();S.iAmLead=!!(me.data&&me.data.lead_tech);
+  /* Updates made to jobs after the report was sent. */
+  S.upd={};
+  if(S.rep&&S.rep.status==='sent'){const u=await SB.from('eod_job_updates').select('*').eq('report_id',S.rep.id).order('created_at');if(u.error)throw u.error;
+    for(const x of u.data||[])(S.upd[x.job_id]=S.upd[x.job_id]||[]).push(x)}
+}
+/* Update one job on a sent report: the eod-update server function saves it, adds a new note in Housecall Pro
+   and posts the change to Customer Watch. Called with an update id, it retries what did not go through. */
+async function sendUpdate(jobId,retryId){
+  const d=S.updOpen[jobId]||{},e=S.ent[jobId];if(!e)return;
+  if(!retryId){
+    const box=document.querySelector(`[data-job="${jobId}"]`);
+    d.note=box.querySelector('[data-u="note"]').value.trim();d.close_out=(box.querySelector('[data-u="close_out"]')||{value:''}).value.trim();
+    if(!d.outcome){toast('Pick what happened now.',true);return}
+    if(!d.note){toast('Say what changed, so the office knows.',true);return}
+  }
+  d.busy=true;keepRender();
+  try{
+    let res;
+    if(DEMO){await new Promise(r=>setTimeout(r,400));res={ok:true};
+      (S.upd[jobId]=S.upd[jobId]||[]).push({id:'u'+Date.now(),job_id:jobId,outcome:d.outcome,paid:d.paid,note:d.note,close_out:d.close_out,created_at:new Date().toISOString(),hcp_note_status:'sent',watch_status:'posted'});
+      Object.assign(e,{outcome:d.outcome,paid:d.paid,close_out:d.close_out})}
+    else{
+      const body=retryId?{update_id:retryId}:{entry_id:e.id,outcome:d.outcome,paid:d.paid,note:d.note,close_out:d.close_out};
+      const {data,error}=await SB.functions.invoke('eod-update',{body});
+      if(error){let m=error.message;try{m=(await error.context.json()).error||m}catch(_){}throw new Error(m)}
+      res=data;const y=window.scrollY;await loadMine();window.scrollTo(0,y);
+    }
+    delete S.updOpen[jobId];
+    toast(res&&res.ok?'Update sent to Housecall Pro and Customer Watch.':'Update saved, but part of it did not go through. See the job.',!(res&&res.ok));
+  }catch(x){d.busy=false;toast('Not sent: '+(x.message||x),true)}
+  keepRender();
 }
 /* Who you can mark a shared job "Covered by". On a job with a lead tech, the lead writes the report and the others
    can mark it covered by the lead. With no lead tech on the job, either one can cover for the other. */
@@ -164,8 +195,9 @@ async function loadSummary(){
   const jobs=await dayJobs(false);
   const r=await SB.from('eod_reports').select('*').eq('work_date',S.date);if(r.error)throw r.error;
   const ids=(r.data||[]).map(x=>x.id);
-  let ents=[];if(ids.length){const e=await SB.from('eod_job_entries').select('*').in('report_id',ids);if(e.error)throw e.error;ents=e.data||[]}
-  S.sum={jobs,reps:r.data||[],ents};
+  let ents=[],upds=[];if(ids.length){const e=await SB.from('eod_job_entries').select('*').in('report_id',ids);if(e.error)throw e.error;ents=e.data||[];
+    const u=await SB.from('eod_job_updates').select('*').in('report_id',ids).order('created_at');if(u.error)throw u.error;upds=u.data||[]}
+  S.sum={jobs,reps:r.data||[],ents,upds};
 }
 
 /* ---------- saving (as you go) ---------- */
@@ -275,10 +307,32 @@ function vEntry(j){
       ${nt&&nt.open?`<div class="hcpnotes">${nt.loading?'<span class="muted">Loading…</span>':nt.err?`<span class="muted">${esc(nt.err)}</span>`:nt.list.length?nt.list.map(n=>`<div class="txt">${esc(n)}</div>`).join(''):'<span class="muted">No notes on this job yet.</span>'}</div>`:''}</div>
     ${cov?'':`<label class="fld"><span>Add a note for Housecall Pro (skip it if the notes there already say it)</span>
       <textarea data-f="note" maxlength="4000" ${ro?'disabled':''}>${esc(e.note||'')}</textarea></label>`}
+    ${ro?vUpdates(j,e):''}
     ${offOpen?`<label class="fld"><span>What the office needs to do</span>
       <textarea data-f="close_out" maxlength="1000" ${ro?'disabled':''}>${esc(e.close_out||'')}</textarea></label>`
       :`<div><button type="button" data-a="office" ${ro?'disabled':''}>Let the office know something</button></div>`}
   </section>`;
+}
+/* On a sent report: the updates made since, and the form to add one. */
+function vUpdates(j,e){
+  if(!e||!e.id)return '';
+  const list=S.upd[j.id]||[],d=S.updOpen[j.id];
+  const past=list.map(u=>{const bad=[u.hcp_note_status==='failed'?'Housecall Pro':'',u.watch_status==='failed'?'Customer Watch':''].filter(Boolean);
+    return `<div>${pill('Updated '+fmtTime(u.created_at),'info')} <b>${esc(OUT[u.outcome])}</b>. Payment: ${esc(PAID[u.paid])}.
+      <div class="txt">${esc(u.note)}</div>${u.close_out?`<div class="txt"><b>Office to do:</b> ${esc(u.close_out)}</div>`:''}
+      ${bad.length?`<div>${pill('Did not reach '+bad.join(' or '),'bad')} <button type="button" data-a="updretry" data-u="${esc(u.id)}">Try again</button></div>`:''}</div>`}).join('');
+  if(!d)return `<div class="cobox">${past}<div><button type="button" data-a="updopen">Update this job</button></div></div>`;
+  const opt=(f,list,cur)=>list.map(([v,l])=>`<button type="button" data-a="updpick" data-f="${f}" data-v="${v}" aria-pressed="${cur===v}">${esc(l)}</button>`).join('');
+  return `<div class="cobox">${past}
+    <div class="lbl">Update this job</div>
+    <div class="fld"><span class="lbl">What happened now</span><div class="choices">${opt('outcome',OUTCOMES,d.outcome)}</div></div>
+    <div class="fld"><span class="lbl">Payment</span><div class="choices">${opt('paid',PAIDS,d.paid)}</div></div>
+    <label class="fld"><span>What changed</span><textarea data-u="note" maxlength="4000">${esc(d.note||'')}</textarea></label>
+    <label class="fld"><span>What the office needs to do (leave empty if nothing)</span><textarea data-u="close_out" maxlength="1000">${esc(d.close_out||'')}</textarea></label>
+    <p class="muted">This adds a new note in Housecall Pro and posts the change to Customer Watch. What you sent first stays as it was.</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="primary" data-a="updsend" ${d.busy?'disabled':''}>${d.busy?'Sending…':'Send update'}</button>
+      <button type="button" data-a="updcancel" ${d.busy?'disabled':''}>Cancel</button></div>
+  </div>`;
 }
 /* The other technicians on a shared job, and what each one has put so far. */
 function vCo(j){
@@ -358,6 +412,7 @@ function vSummary(){
             ${e&&e.hcp_note_status==='failed'?pill('Note not in Housecall Pro','bad'):''} ${j.balance_cents>0?pill('Balance '+money(j.balance_cents),'bad'):''}</div>
           ${e&&e.note?`<div class="txt">${esc(e.note)}</div>`:''}
           ${e&&e.close_out?`<div class="txt"><b>Office to do:</b> ${esc(e.close_out)}</div>`:''}
+          ${e?(S.sum.upds||[]).filter(u=>u.entry_id===e.id).map(u=>`<div class="txt">${pill('Updated '+fmtTime(u.created_at),'info')} ${esc(u.note)}</div>`).join(''):''}
         </div></div>`}).join('')}
       ${rs.filter(r=>r.day_note).map(r=>`<div class="line"><div class="main"><span class="muted">About the day</span><div class="txt">${esc(r.day_note)}</div></div></div>`).join('')}
     </div>`};
@@ -394,6 +449,15 @@ document.addEventListener('click',async e=>{const el=e.target.closest('[data-a]'
   if(a==='notes')showNotes(el.closest('[data-job]').dataset.job);
   if(a==='addpart')addPart(el.closest('[data-job]').dataset.job);
   if(a==='office'){S.showOffice[el.closest('[data-job]').dataset.job]=true;keepRender()}
+  if(a.startsWith('upd')){const job=el.closest('[data-job]').dataset.job,e=S.ent[job]||{};
+    /* keep typing when buttons redraw the form */
+    const box=el.closest('[data-job]'),d=S.updOpen[job];
+    if(d)for(const t of box.querySelectorAll('[data-u]'))if(t.tagName==='TEXTAREA')d[t.dataset.u]=t.value;
+    if(a==='updopen'){S.updOpen[job]={outcome:e.outcome==='covered'?null:e.outcome,paid:e.paid||'not_due',note:'',close_out:e.close_out||''};keepRender()}
+    if(a==='updpick'){d[el.dataset.f]=el.dataset.v;keepRender()}
+    if(a==='updcancel'){delete S.updOpen[job];keepRender()}
+    if(a==='updsend')sendUpdate(job);
+    if(a==='updretry')sendUpdate(job,el.dataset.u)}
   if(a==='goto'){e.preventDefault();const t=document.querySelector(`[data-job="${el.dataset.id}"]`);if(t)t.scrollIntoView({behavior:'smooth',block:'center'})}
   if(a==='signout')await Auth.signOut();
 });
