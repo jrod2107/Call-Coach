@@ -232,6 +232,30 @@ function eventsInRange(items: Obj[], from: number, to: number) {
 // A coordinate HCP may or may not have filled in; null when missing or not a number.
 const coord = (v: unknown) => { const n = v == null || v === "" ? NaN : Number(v); return isFinite(n) && n !== 0 ? n : null; };
 
+/* Lines from the job notes, job description and customer notes that say something about timing, such as
+   "first thing in the morning", "home around 5:30 pm" or "call ahead". Only those lines are sent (at most 3,
+   140 characters each), so the Route view can flag the stop and keep it in place without receiving whole notes. */
+const TIME_WORDS = new RegExp([
+  "first thing", "early", "morning", "afternoon", "evening", "noon", "lunch",
+  "\\b(before|after|by|around|until|till|til|not until|between|from)\\s+\\d",
+  "\\b\\d{1,2}(:\\d\\d)?\\s*(a\\.?m\\.?|p\\.?m\\.?)(?![a-z])",
+  "\\b(call|text)\\s+(ahead|before|first|when)", "\\bhome\\s+(at|by|after|around|from|until)",
+  "\\bleaves?\\s+(at|by|for)", "\\bworks?\\s+(until|till|late|nights|days)", "\\b(am|pm) (slot|window|appointment)",
+].join("|"), "i");
+function timeNotes(j: Obj): string[] {
+  const cust = obj(j.customer);
+  const texts = [...arr(j.notes).map((n) => str(obj(n).content)), str(j.description), str(cust.notes)];
+  const out: string[] = [];
+  for (const t of texts) {
+    for (const line of t.split(/\n+|(?<=[.!?])\s+/)) {
+      const l = line.replace(/\s+/g, " ").trim();
+      if (l && TIME_WORDS.test(l) && !/^(model|serial)\b/i.test(l) && !out.includes(l)) out.push(l.length > 140 ? l.slice(0, 139) + "…" : l);
+      if (out.length >= 3) return out;
+    }
+  }
+  return out;
+}
+
 function slimJob(j: Obj) {
   const sch = obj(j.schedule), cust = obj(j.customer), addr = obj(j.address);
   return {
@@ -255,6 +279,7 @@ function slimJob(j: Obj) {
     customer_tags: arr(cust.tags).map(str).filter(Boolean),
     desc: str(j.description).slice(0, 160),
     techs: arr(j.assigned_employees).map(techName).filter(Boolean),
+    time_notes: timeNotes(j),
     visit: 0,
   };
 }

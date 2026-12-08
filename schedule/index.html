@@ -70,6 +70,16 @@ a.stop:hover{background:var(--sunk)}
 .stop .n.off{background:var(--sunk);color:var(--muted);border:1px dashed var(--muted)}
 .stop .m{min-width:0;flex:1}
 .leg{padding:3px 14px 3px 50px;font-size:12px;color:var(--muted);border-top:1px solid var(--line);background:color-mix(in srgb,var(--sunk) 50%,transparent)}
+.stop .pinbtn{flex:0 0 auto;align-self:flex-start;min-height:32px;padding:4px 10px;font-size:12px}
+.stop a{color:inherit;text-decoration:none} .stop a:hover b{text-decoration:underline}
+.tn{display:block;margin-top:3px;font-size:12px;color:var(--warn)}
+.tools{display:flex;flex-wrap:wrap;gap:8px;padding:10px 14px;border-top:1px solid var(--line)}
+.sg{border-top:2px solid var(--accent-text);background:color-mix(in srgb,var(--accent-soft) 35%,transparent)}
+.sg .hd{padding:10px 14px;font-size:13px}
+.sg .hd b{font-size:14px}
+.sg .why{display:block;margin-top:3px;font-size:12px}
+.sg .why.late{color:var(--bad)} .sg .why.early{color:var(--info)} .sg .why.ok{color:var(--good)}
+.callist{margin:0 14px 10px;padding:8px 10px;border-radius:var(--r);background:var(--bad-bg);color:var(--bad);font-size:13px}
 .blocks{margin:0 0 10px;padding:9px 12px;border:1px solid var(--line);border-radius:var(--r);background:var(--warn-bg);color:var(--warn)}
 .pin{border-radius:50%;color:#fff;font:700 12px/24px var(--body);text-align:center;border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.5)}
 .pin.shop{border-radius:4px;background:#111}
@@ -98,6 +108,7 @@ a.stop:hover{background:var(--sunk)}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="../intake/schedule-settings.js"></script>
 <script src="../intake/route.js"></script>
+<script src="suggest.js"></script>
 <script>
 /* Schedule: the Housecall Pro schedule, read from the site's own copy of the jobs, one row per visit
    (job_visit_list: table job_visits joined to jobs, both filled by the jobs-sync function). A job with a
@@ -121,7 +132,7 @@ const STATUS={'needs scheduling':['Needs scheduling','warn'],scheduled:['Schedul
 const st=j=>STATUS[j.work_status]||[j.work_status||'Unknown',''];
 const cancelled=j=>/cancel/.test(j.work_status||'');
 const NOBODY='No technician';
-const S={session:null,me:null,aal:null,view:innerWidth<860?'day':'week',day:today(),week:'',jobs:[],showCancelled:false,loading:false,err:'',route:null,rLoading:false,rTech:''};
+const S={session:null,me:null,aal:null,view:innerWidth<860?'day':'week',day:today(),week:'',jobs:[],showCancelled:false,loading:false,err:'',route:null,rLoading:false,rTech:'',pins:{},sugg:{},times:{}};
 const allowed=()=>!!S.me&&['csr','admin','tech'].includes(S.me.role);
 const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
 const seesAll=()=>!!S.me&&(['csr','admin'].includes(S.me.role)||(S.me.role==='tech'&&S.me.senior));
@@ -175,15 +186,21 @@ function vDay(){
 }
 /* ---------- Route: one day, each technician's stops in booked order ----------
    Street addresses and map positions come from the live Housecall Pro feed (the hcp-schedule function), which
-   only office accounts may call. Drive times are the same straight-line estimate the intake guide uses; no
-   outside routing service sees an address. The map background comes from OpenStreetMap, which only learns
-   which area of the map is on screen. */
+   only office accounts may call. The booked-order drive times are the same straight-line estimate the intake
+   guide uses. "Suggest a better order" asks Google for real driving times (the route-times function), sending
+   only map positions, never a name or address; if Google can't answer it uses the estimate and says so.
+   The map background comes from OpenStreetMap, which only learns which area of the map is on screen. */
 const SET=window.SCHED_SETTINGS||{},SR=window.SchedRoute,SHOP=SET.shop;
 const COLORS=['#1f62d6','#b45309','#0f766e','#7c3aed','#be185d'];
 const hasPt=p=>!!p&&typeof p.lat==='number'&&typeof p.lng==='number';
 const midnight=iso=>{for(const h of [5,6]){const d=new Date(`${iso}T0${h}:00:00Z`);if(parseInt(d.toLocaleString('en-US',{timeZone:TZ,hour:'numeric',hour12:false}),10)%24===0)return d}return new Date(iso+'T06:00:00Z')};
 const rWindow=j=>{const a=new Date(j.start),e=j.window?new Date(a.getTime()+j.window*6e4):j.end&&new Date(j.end);return fmtTime(a)+(e?' to '+fmtTime(e):'')};
-const rTechs=j=>Array.isArray(j.techs)&&j.techs.length?j.techs:[NOBODY];
+/* While the techs ride together (crewTogether in intake/schedule-settings.js), the day is one crew route.
+   Set crewTogether to false when they run separate routes: each tech then gets their own route, and a job
+   with two techs on it (an install, a big job) is pinned in both routes so they meet there at the booked time. */
+const CREW='Crew (riding together)';
+const rTechs=j=>!(Array.isArray(j.techs)&&j.techs.length)?[NOBODY]:SET.crewTogether?[CREW]:j.techs;
+const shared=j=>!SET.crewTogether&&Array.isArray(j.techs)&&j.techs.length>1;
 const mins=n=>n<60?Math.round(n)+' min':Math.floor(n/60)+' hr '+Math.round(n%60)+' min';
 async function loadRoute(force){
   const day=S.day;
@@ -201,7 +218,7 @@ async function loadRoute(force){
     else{out.jobs=(j.jobs||[]).filter(x=>dayKey(x.start)===day);out.events=j.events;out.fetched=j.fetched_at}
   }catch(e){out.err='Could not reach the server. Check your connection and press Refresh.'}
   if(day!==S.day)return;
-  S.rLoading=false;S.route=out;
+  S.rLoading=false;S.route=out;S.sugg={};
   const T=routeTechs();if(!T.includes(S.rTech)&&S.rTech!=='all')S.rTech=T[0]||'all';
   render();
 }
@@ -216,6 +233,86 @@ function routeOf(t){
   const back=last&&hasPt(SHOP)&&SR?{min:SR.driveMinutes(last.j,SHOP,SET),mi:SR.miles(last.j,SHOP)*rf}:null;
   return {t,stops,total,miles,back,off:stops.filter(x=>!x.ok).length};
 }
+/* ---------- Suggest a better order ----------
+   Works per technician, only on the office's screen: nothing changes in Housecall Pro. */
+const RS=window.RouteSuggest;
+const sKey=j=>j.id+':'+(j.visit||0);
+const hourOf=iso=>{const p=new Date(iso).toLocaleString('en-US',{timeZone:TZ,hour:'numeric',minute:'numeric',hour12:false}).split(':');return (parseInt(p[0],10)%24)+parseInt(p[1]||'0',10)/60};
+const fixedStatus=j=>/progress|complete/i.test(j.status||'');
+/* Pinned: the office pinned it, or it is already under way or done, or its notes name a time of day. */
+const autoPin=j=>fixedStatus(j)||!hasPt(j)||shared(j)||!!(RS&&RS.timedNote(j.time_notes));
+const pinned=j=>{const k=sKey(j);return k in S.pins?S.pins[k]:autoPin(j)};
+const techEvents=t=>((S.route&&S.route.events)||[]).filter(e=>t===CREW||!(e.techs||[]).length||e.techs.includes(t));
+function stopsFor(t){
+  const R=routeOf(t),pts=[];const blocks=SET.blocks||{AM:[9,13],PM:[13,17]};
+  const stops=R.stops.map(x=>{const j=x.j,st=+new Date(j.start);
+    const we=j.window?st+j.window*6e4:(j.end?+new Date(j.end):st+120*6e4);
+    let idx=null;if(x.ok){pts.push({lat:j.lat,lng:j.lng});idx=pts.length}
+    return {key:sKey(j),j,idx,start:st,winStart:st,winEnd:Math.max(we,st+30*6e4),onsite:j.minutes||60,group:hourOf(j.start)<blocks.PM[0]?'AM':'PM',pinned:pinned(j)}});
+  return {stops,pts};
+}
+async function driveTimes(pts){
+  const all=[{lat:SHOP.lat,lng:SHOP.lng}].concat(pts),sig=S.day+'|'+all.map(p=>p.lat.toFixed(5)+','+p.lng.toFixed(5)).join(';');
+  if(S.times[sig])return S.times[sig];
+  const est=()=>all.map(a=>all.map(b=>SR?SR.driveMinutes(a,b,SET):15));
+  let out={matrix:est(),source:'estimate',why:''};
+  if(all.length>15){out.why='This day has more stops than the Google check takes at once, so drive times are estimates.';return S.times[sig]=out}
+  try{
+    const {data:{session}}=await SB.auth.getSession();if(session)S.session=session;
+    const r=await fetch(CFG.supabaseUrl+'/functions/v1/route-times',{method:'POST',
+      headers:{'Content-Type':'application/json','Authorization':'Bearer '+S.session.access_token,'apikey':CFG.supabaseAnonKey},
+      body:JSON.stringify({points:all})});
+    let j=null;try{j=await r.json()}catch(e){}
+    if(r.ok&&j&&Array.isArray(j.minutes)){const E=est();out={matrix:j.minutes.map((row,a)=>row.map((v,b)=>typeof v==='number'?v:E[a][b])),miles:j.miles,source:'google',why:''}}
+    else out.why=(j&&/not_(enabled|configured)/.test(j.error||''))?'Google drive times are not switched on yet, so these are straight-line estimates.':'Google did not answer, so these are straight-line estimates.';
+  }catch(e){out.why='Google could not be reached, so these are straight-line estimates.'}
+  if(out.source==='google')S.times[sig]=out;
+  return out;
+}
+async function runSuggest(t){
+  if(!RS||!hasPt(SHOP))return;
+  const all=techEvents(t);
+  if(all.some(e=>e.all_day)){S.sugg[t]={err:`${t} has an all-day calendar block, so there is nothing to suggest.`};render();return}
+  S.sugg[t]={loading:true};render();
+  const {stops,pts}=stopsFor(t);
+  if(stops.filter(s=>!s.pinned).length<2){S.sugg[t]={err:'Fewer than two stops can move (the rest are pinned), so the order stays as it is.'};render();return}
+  const tm=await driveTimes(pts);
+  const ev=all.map(e=>({start:+new Date(e.start),end:+new Date(e.end)}));
+  const dayStart=midnight(S.day).getTime()+((SET.blocks&&SET.blocks.AM[0])||9)*36e5;
+  const r=RS.suggest(stops,{matrix:tm.matrix,dayStart,leaveLead:30,events:ev,fallbackDrive:15});
+  S.sugg[t]=Object.assign(r,{source:tm.source,why:tm.why,stops});
+  render();
+}
+const gmaps=legs=>{const p=legs.filter(l=>hasPt(l.s.j)).map(l=>l.s.j.lat+','+l.s.j.lng);if(!p.length)return '';
+  const way=p.slice(0,-1).slice(0,9);
+  return 'https://www.google.com/maps/dir/?api=1&travelmode=driving&origin='+encodeURIComponent(SET.shopAddress||(SHOP.lat+','+SHOP.lng))
+    +'&destination='+encodeURIComponent(p[p.length-1])+(way.length?'&waypoints='+encodeURIComponent(way.join('|')):'')};
+const tw=(a,b)=>fmtTime(a)+' to '+fmtTime(b);
+function vSuggest(t){
+  const G=S.sugg[t];if(!G)return '';
+  if(G.loading)return `<div class="sg"><div class="hd">Working out the best order…</div></div>`;
+  if(G.err)return `<div class="sg"><div class="hd">${esc(G.err)}</div></div>`;
+  const src=G.source==='google'?'Google drive times':'straight-line estimates';
+  const was={};G.current.legs.forEach((l,i)=>was[l.s.key]=i+1);
+  const lateNow=G.current.legs.filter(l=>l.flag==='late');
+  const nowNote=lateNow.length?`<div class="callist"><b>In the booked order</b>, ${lateNow.length===1?'this customer is':'these customers are'} likely reached after the window they were told: ${lateNow.map(l=>esc(l.s.j.name||'No name')+' (about '+fmtTime(l.eta)+', window ends '+fmtTime(l.s.winEnd)+')').join('; ')}.</div>`:'';
+  if(!G.changed)return `<div class="sg"><div class="hd"><b>Your order is already the best we found.</b><span class="why">Checked with ${src}: no other order saves ${G.saved>0?'more than '+Math.round(G.saved)+' min':'any'} driving without breaking a window or a pin.${G.why?' '+esc(G.why):''}</span></div>${nowNote}
+    <div class="tools"><button data-a="sghide" data-t="${esc(t)}">Close</button></div></div>`;
+  const late=G.best.legs.filter(l=>l.flag==='late');
+  let n=0;
+  return `<div class="sg"><div class="hd"><b>Suggested order${G.saved>0?': saves about '+mins(G.saved)+' of driving':''}</b>
+    <span class="why">About ${mins(G.best.total)} driving instead of ${mins(G.current.total)}, from ${src}, including the drive back to the shop. Nothing changes in Housecall Pro until you move the jobs there.${G.why?' '+esc(G.why):''}</span></div>
+   ${nowNote}
+   ${late.length?`<div class="callist"><b>Confirm with ${late.length===1?'this customer':'these customers'} before moving jobs:</b> ${late.map(l=>{const w=RS.newWindow(l);return esc(l.s.j.name||'No name')+': told '+tw(l.s.winStart,l.s.winEnd)+', new window '+tw(w.start,w.end)}).join('; ')}.</div>`:''}
+   ${G.best.legs.map(l=>{const j=l.s.j;n++;const moved=was[l.s.key]!==n;
+     const why=l.flag==='late'?`<span class="why late"><b>Confirm with customer:</b> arrives about ${fmtTime(l.eta)}, after their ${esc(tw(l.s.winStart,l.s.winEnd))} window.</span>`
+       :l.flag==='early'?`<span class="why early"><b>Earlier than told:</b> arrives about ${fmtTime(l.eta)}, before their ${esc(tw(l.s.winStart,l.s.winEnd))} window. Call to offer the earlier time, or the tech waits.</span>`
+       :`<span class="why ok"><b>On time:</b> arrives about ${fmtTime(l.eta)}, ${l.eta>l.s.winEnd?'right at the end of':'inside'} their ${esc(tw(l.s.winStart,l.s.winEnd))} window.</span>`;
+     return `<div class="leg">${mins(l.drive)} drive</div><div class="stop"><span class="n" style="background:var(--accent)">${n}</span>
+      <span class="m"><b>${esc(j.name||'No name')}</b> · ${esc(j.city||'')}${l.s.pinned?' · <span class="pill info">Pinned</span>':''}<br><span class="muted">${moved?'Was stop '+was[l.s.key]:'Same place as now'}</span>${why}</span></div>`}).join('')}
+   <div class="leg">Back to the shop: ${mins(G.best.back)}</div>
+   <div class="tools">${gmaps(G.best.legs)?`<a class="btn primary" target="_blank" rel="noopener" href="${esc(gmaps(G.best.legs))}">Open suggested route in Google Maps</a>`:''}<button data-a="sghide" data-t="${esc(t)}">Close</button></div></div>`;
+}
 function vRoute(){
   if(S.rLoading||!S.route)return `<div class="panel"><div class="empty">Loading the route from Housecall Pro…</div></div>`;
   if(S.route.err)return `<div class="notice">${esc(S.route.err)}</div>`;
@@ -229,12 +326,17 @@ function vRoute(){
       <div class="leg">Starts at the shop</div>`
       +R.stops.map(x=>{const j=x.j,s=STATUS[j.status]||[j.status||'',''];if(x.ok)n++;
         return `${x.leg?`<div class="leg">${mins(x.leg.min)} drive · ${x.leg.mi.toFixed(1)} mi</div>`:''}
-        <a class="stop" href="${j.number?'../jobs/#find='+encodeURIComponent(j.number):'../jobs/'}"><span class="n${x.ok?'':' off'}" ${x.ok?`style="background:${c}"`:''}>${x.ok?n:'?'}</span>
-         <span class="m"><b>${esc(rWindow(j))}</b> · ${esc(j.name||'No name')}<br><span class="muted">${esc([j.street,j.city].filter(Boolean).join(', ')||'No address')}</span>
+        <div class="stop"><span class="n${x.ok?'':' off'}" ${x.ok?`style="background:${c}"`:''}>${x.ok?n:'?'}</span>
+         <span class="m"><a href="${j.number?'../jobs/#find='+encodeURIComponent(j.number):'../jobs/'}"><b>${esc(rWindow(j))}</b> · ${esc(j.name||'No name')}</a><br><span class="muted">${esc([j.street,j.city].filter(Boolean).join(', ')||'No address')}</span>
          ${x.ok?'':'<br><span class="muted">Not on the map: Housecall Pro has no map position for this address.</span>'}
-         ${s[0]?`<br><span class="pill ${s[1]}">${esc(s[0])}</span>`:''}</span></a>`}).join('')
-      +(R.back?`<div class="leg">Back to the shop: ${mins(R.back.min)} · ${R.back.mi.toFixed(1)} mi</div>`:'')}).join('')}</div></div>
-  <p class="muted foot">Stops are in the order they are booked. Drive times are estimates from straight-line distance, not live traffic, and the shop's map position is approximate. Read from Housecall Pro${S.route.fetched?' at '+fmtTime(S.route.fetched):''}.</p>`;
+         ${shared(j)?`<span class="tn"><b>Shared job:</b> ${esc(j.techs.join(' and '))}. Pinned so both routes meet here.</span>`:''}
+         ${(j.time_notes||[]).map(tn=>`<span class="tn"><b>Customer note:</b> ${esc(tn)}</span>`).join('')}
+         ${s[0]?`<br><span class="pill ${s[1]}">${esc(s[0])}</span>`:''}</span>
+         ${x.ok&&!fixedStatus(j)?`<button class="pinbtn" data-a="pin" data-k="${esc(sKey(j))}" data-t="${esc(t)}" aria-pressed="${pinned(j)}" title="A pinned stop keeps its place and time in suggestions">${pinned(j)?'Pinned':'Pin'}</button>`:''}</div>`}).join('')
+      +(R.back?`<div class="leg">Back to the shop: ${mins(R.back.min)} · ${R.back.mi.toFixed(1)} mi</div>`:'')
+      +(RS&&hasPt(SHOP)&&R.stops.length>1&&!S.sugg[t]?`<div class="tools"><button class="primary btn" data-a="suggest" data-t="${esc(t)}">Suggest a better order</button></div>`:'')
+      +vSuggest(t)}).join('')}</div></div>
+  <p class="muted foot">Stops are in the order they are booked. Drive times in the list are estimates from straight-line distance, not live traffic, and the shop's map position is approximate. Pin a stop to keep its place and time when you ask for a suggestion; stops already started, stops whose customer notes name a time of day, and jobs two techs share are pinned for you. Read from Housecall Pro${S.route.fetched?' at '+fmtTime(S.route.fetched):''}.</p>`;
 }
 function vBlocks(){const E=(S.route&&S.route.events)||[];if(!E.length)return '';
   return `<div class="blocks"><b>Calendar blocks this day:</b> ${E.map(e=>esc((e.all_day?'All day':fmtTime(e.start)+' to '+fmtTime(e.end))+' · '+(e.name||'Block')+((e.techs||[]).length?' ('+e.techs.join(', ')+')':''))).join('; ')}</div>`}
@@ -250,7 +352,9 @@ function drawMap(){
   pick.forEach(t=>{const c=COLORS[T.indexOf(t)%COLORS.length],R=routeOf(t),line=hasPt(SHOP)?[[SHOP.lat,SHOP.lng]]:[];let n=0;
     R.stops.filter(x=>x.ok).forEach(x=>{n++;line.push([x.j.lat,x.j.lng]);pts.push([x.j.lat,x.j.lng]);
       pin(x.j,n,'',`background:${c}`,`${t}: stop ${n}, ${rWindow(x.j)}, ${x.j.name||''}`)});
-    if(line.length>1)L.polyline(line,{color:c,weight:3,opacity:.8}).addTo(MAP)});
+    if(line.length>1)L.polyline(line,{color:c,weight:3,opacity:.8}).addTo(MAP);
+    const G=S.sugg[t];if(G&&G.changed&&G.best){const sl=[[SHOP.lat,SHOP.lng]].concat(G.best.legs.filter(l=>hasPt(l.s.j)).map(l=>[l.s.j.lat,l.s.j.lng]));
+      if(sl.length>1)L.polyline(sl,{color:'#111827',weight:3,opacity:.9,dashArray:'6 8'}).bindTooltip(t+': suggested order').addTo(MAP)}});
   if(pts.length>1)MAP.fitBounds(pts,{padding:[30,30]});else if(pts.length)MAP.setView(pts[0],12);else MAP.setView([29.88,-97.94],10);
 }
 function vPage(){
@@ -295,6 +399,10 @@ document.addEventListener('click',async e=>{const el=e.target.closest('[data-a]'
   if(a==='today'){S.day=today();go()}
   if(a==='view'){S.view=el.dataset.v;if(S.view==='route')loadRoute();else render()}
   if(a==='rtech'){S.rTech=el.dataset.t;render()}
+  if(a==='suggest')runSuggest(el.dataset.t);
+  if(a==='sghide'){delete S.sugg[el.dataset.t];render()}
+  if(a==='pin'){const k=el.dataset.k,t=el.dataset.t,j=S.route&&S.route.jobs.find(x=>sKey(x)===k);if(!j)return;
+    S.pins[k]=!pinned(j);if(S.sugg[t]&&!S.sugg[t].loading)runSuggest(t);else render()}
   if(a==='signout'){await Auth.signOut()}});
 document.addEventListener('change',e=>{
   if(e.target.id==='jump'&&/^\d{4}-\d\d-\d\d$/.test(e.target.value)){S.day=e.target.value;load();if(S.view==='route')loadRoute()}
