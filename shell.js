@@ -43,7 +43,7 @@
   const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
   const css=':root{--as-w:216px;--as-side:#161b22;--as-ink:#e8eaed;--as-muted:#9aa3ad;--as-active:#262d38;--as-line:#2c333d;--as-accent:#1f62d6}'
-    +'@media (prefers-color-scheme:dark){:root{--as-side:#0b0d0f;--as-active:#1c2026;--as-line:#23282f;--as-accent:#2f6fe0}}'
+    +':root[data-theme="dark"]{--as-side:#0b0d0f;--as-active:#1c2026;--as-line:#23282f;--as-accent:#2f6fe0}'
     +'.as-side,.as-tabs,.as-bar,.as-scrim{display:none}'
     +'.as-side,.as-tabs{font:500 14px/1.3 "Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;box-sizing:border-box}'
     +'.as-side *,.as-tabs *{box-sizing:border-box}'
@@ -80,14 +80,35 @@
     +'@media print{.as-side,.as-tabs,.as-bar,.as-scrim{display:none!important}html.as-on body{margin:0!important}}';
   const st=document.createElement('style');st.textContent=css;document.head.appendChild(st);
 
+  /* Light or dark view. Each person picks "Match this device", "Light" or "Dark" (Settings, My account, or the
+     button at the bottom of the menu). The choice is kept on this device, under their email, plus a copy for the
+     sign-in screen. Pages read it from <html data-theme="light|dark">, which is set here before the page draws,
+     so app.css and each page only need one set of dark colours. */
+  let user=null;
+  let lastEmail='';try{const c=JSON.parse(localStorage.getItem(KEY)||'null');if(c&&c.email)lastEmail=String(c.email)}catch(e){}
+  const root=document.documentElement,THEME='shell:theme';
+  const dark=window.matchMedia?matchMedia('(prefers-color-scheme: dark)'):null;
+  const tkey=()=>{const e=user&&user.email||lastEmail;return e?THEME+':'+String(e).toLowerCase():THEME};
+  function themePref(){
+    try{const v=localStorage.getItem(tkey())||localStorage.getItem(THEME);return v==='light'||v==='dark'?v:'auto'}catch(e){return 'auto'}
+  }
+  function applyTheme(){
+    const p=themePref(),t=p==='auto'?(dark&&dark.matches?'dark':'light'):p;
+    root.dataset.theme=t;root.style.colorScheme=t;
+    const b=side.querySelector('[data-as="theme"]');
+    if(b)b.innerHTML=ic(t==='dark'?SUN:MOON)+'<span>'+(t==='dark'?'Light view':'Dark view')+'</span>';
+  }
+  if(dark){try{dark.addEventListener('change',applyTheme)}catch(e){dark.addListener&&dark.addListener(applyTheme)}}
+  const SUN='<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>';
+  const MOON='<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>';
+
   const side=document.createElement('aside');side.className='as-side';side.id='as-side';side.setAttribute('aria-label','Main menu');
   const tabs=document.createElement('nav');tabs.className='as-tabs';tabs.setAttribute('aria-label','Main menu');
   const scrim=document.createElement('button');scrim.className='as-scrim';scrim.type='button';scrim.setAttribute('aria-label','Close the menu');
+  applyTheme();
   let bar=null;
   if(D.bar==='1'){bar=document.createElement('header');bar.className='as-bar'}
-  const root=document.documentElement;
   const link=(n,cls)=>`<a class="${cls}" href="${base+n.href||'./'}"${n.k===here?' aria-current="page"':''}>${ic(n.icon)}<span>${esc(n.label)}</span></a>`;
-  let user=null;
   const okey=()=>'shell:order:'+String(user&&user.email||'').toLowerCase();
   function saved(){
     try{const a=JSON.parse(localStorage.getItem(okey())||'null');return Array.isArray(a)?a.filter(k=>typeof k==='string'):null}catch(e){return null}
@@ -112,6 +133,7 @@
       <nav class="as-nav" aria-label="Pages">${h}</nav>
       <div class="as-foot">${can(SETTINGS)?link(SETTINGS,'as-item'):''}
         <div class="as-who"><b>${esc(user.display_name||user.email||'')}</b>${esc(ROLE[roleKey(user)]||'')}</div>
+        <button type="button" class="as-item" data-as="theme"></button>
         <button type="button" class="as-item" data-a="signout" data-as="signout">${ic('<path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H9"/>')}<span>Sign out</span></button></div>`;
     /* Phones: the first four pages this role can use, then More. */
     tabs.innerHTML=items.slice(0,4).map(n=>link(n,'')).join('')
@@ -122,12 +144,14 @@
         +(office?`<span class="as-grow"></span><a class="as-new" href="${base}intake/">+ New call</a>`:'');
     }
     root.classList.add('as-on');
+    applyTheme();
   }
   function open(on){root.classList.toggle('as-open',on);const m=tabs.querySelector('[data-as="more"]');if(m)m.setAttribute('aria-expanded',on?'true':'false')}
 
   document.addEventListener('click',e=>{
     if(e.target===scrim){open(false);return}
     const el=e.target.closest('[data-as]');if(!el)return;
+    if(el.dataset.as==='theme'){AppShell.setTheme(root.dataset.theme==='dark'?'light':'dark');return}
     if(el.dataset.as==='more')open(!root.classList.contains('as-open'));
     if(el.dataset.as==='signout'){
       /* Newer pages handle data-a="signout" themselves. Older pages have their own Sign out button: press it. */
@@ -150,7 +174,17 @@
     set(u){
       user=u&&['admin','csr','tech','stock'].includes(u.role)?{display_name:u.display_name||'',email:u.email||'',role:u.role,manager:!!u.manager,senior:!!u.senior,parts_lead:!!u.parts_lead}:null;
       try{user?localStorage.setItem(KEY,JSON.stringify(user)):localStorage.removeItem(KEY)}catch(e){}
-      draw();
+      draw();applyTheme();
+    },
+    /* For Settings, My account: 'auto' (match this device), 'light' or 'dark'. */
+    theme:themePref,
+    setTheme(p){
+      p=p==='light'||p==='dark'?p:'auto';
+      try{
+        for(const k of new Set([tkey(),THEME])){p==='auto'?localStorage.removeItem(k):localStorage.setItem(k,p)}
+      }catch(e){}
+      applyTheme();
+      try{document.dispatchEvent(new CustomEvent('apptheme',{detail:root.dataset.theme}))}catch(e){}
     },
     user:()=>user,
     /* For Settings, My menu. */

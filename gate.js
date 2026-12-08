@@ -24,8 +24,8 @@
     +'#gate button{font:inherit;font-weight:600;padding:11px;border-radius:6px;border:1px solid #1e40af;background:#1e40af;color:#fff;cursor:pointer}'
     +'#gate button.plain{background:none;color:#1e40af;border-color:#c3ccd5}#gate button:disabled{opacity:.5;cursor:default}'
     +'#gate a{font-size:13px;color:#1e40af}#gate-msg{font-size:13px;min-height:18px;color:#9a3412}'
-    +'@media (prefers-color-scheme:dark){#gate{background:#111315;color:#e8edf2}#gate form{background:#1a1e22;border-color:#343b43}#gate p,#gate label{color:#a7b3bf}'
-    +'#gate input{background:#111315;color:#e8edf2;border-color:#48525c}#gate button.plain,#gate a{color:#8fb4ff}#gate button.plain{border-color:#48525c}#gate-msg{color:#fdba74}}';
+    +'html[data-theme="dark"] #gate{background:#111315;color:#e8edf2}html[data-theme="dark"] #gate form{background:#1a1e22;border-color:#343b43}html[data-theme="dark"] #gate p,html[data-theme="dark"] #gate label{color:#a7b3bf}'
+    +'html[data-theme="dark"] #gate input{background:#111315;color:#e8edf2;border-color:#48525c}html[data-theme="dark"] #gate button.plain,html[data-theme="dark"] #gate a{color:#8fb4ff}html[data-theme="dark"] #gate button.plain{border-color:#48525c}html[data-theme="dark"] #gate-msg{color:#fdba74}';
   const st=document.createElement('style');st.textContent=css;document.head.appendChild(st);
   const gate=document.createElement('div');gate.id='gate';
   gate.innerHTML='<form id="gate-form"><h1></h1><p>Sign in with your City Appliance email and password.</p>'
