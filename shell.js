@@ -15,7 +15,7 @@
   if(window.AppShell)return;
   const me=document.currentScript,D=me.dataset,base=D.base||'',here=D.page||'',KEY='shell:me';
   const ic=p=>'<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+p+'</svg>';
-  /* The standard order is the same on every page. `group` starts a new labelled section.
+  /* Every page in the menu. Their order and grouping come from GROUPS below.
      Each person may put the pages in their own order (Settings, My menu). That order is kept on the device,
      under their email, and only ever rearranges pages their role can already open. */
   const NAV=[
@@ -29,13 +29,26 @@
     {k:'workorders',label:'Work orders',href:'workorders/',roles:['admin','csr'],icon:'<path d="M7 3h10v18H7z"/><path d="M10 8h4M10 12h4M10 16h2"/>'},
     {k:'pricing',label:'Job pricing',href:'pricing/',roles:['admin','csr','tech'],icon:'<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8M8 12h2M12 12h4M8 16h2M12 16h4"/>'},
     {k:'zones',label:'Service zones',href:'zones/',roles:['admin','csr','tech'],icon:'<path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/>'},
-    {k:'parts',label:'Parts desk',href:'parts/',roles:['admin','csr','tech'],group:'Parts',icon:'<path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>'},
+    {k:'parts',label:'Parts desk',href:'parts/',roles:['admin','csr','tech'],icon:'<path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>'},
     {k:'stock',label:'Stock',href:'stock/',roles:['admin','csr','tech','stock'],icon:'<path d="M4 4v16M20 4v16M4 10h16M4 16h16"/><rect x="7" y="6" width="4" height="4"/><rect x="13" y="12" width="4" height="4"/>'}
   ];
-  /* Technicians get a shorter standard order: the four pages they use every day first (these are also the phone
-     bar), then everything else under "More". This only changes the order, never which pages a role can open. */
-  const TECH_ORDER=['home','schedule','parts','eod','jobs','triage','pricing','zones','stock'];
-  const TECH_GROUP={home:'My day',jobs:'More'};
+  /* The standard menu is in groups that fold open and closed. Office roles: Home, then Calls, Jobs and Parts.
+     Technicians: "My day" (the four pages they use every day, also their phone bar), then Jobs and Tools.
+     A group with no name is never folded. Groups only arrange pages: they never change which pages a role can open.
+     `open` is how a group starts for someone who has not folded it yet. */
+  const GROUPS={
+    office:[{name:'',keys:['home'],open:true},
+      {name:'Calls',keys:['intake','tobook','workorders','zones'],open:true},
+      {name:'Jobs',keys:['schedule','jobs','triage','pricing','eod'],open:true},
+      {name:'Parts',keys:['parts','stock'],open:true}],
+    tech:[{name:'My day',keys:['home','schedule','parts','eod'],open:true},
+      {name:'Jobs',keys:['jobs','triage','pricing'],open:false},
+      {name:'Tools',keys:['zones','stock'],open:false}]
+  };
+  /* The phone bar: four pages, then More. */
+  const BAR={office:['home','intake','tobook','schedule'],tech:['home','schedule','parts','eod']};
+  const kind=()=>user.role==='tech'?'tech':'office';
+  const CHEV='<path d="M9 6l6 6-6 6"/>';
   const SETTINGS={k:'settings',label:'Settings',href:'settings/',roles:['admin','csr','tech','stock'],icon:'<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>'};
   const MORE='<path d="M4 7h16M4 12h16M4 17h16"/>';
   const ROLE={admin:'Admin',manager:'Manager',partslead:'Parts lead',csr:'Office',senior:'Senior technician',tech:'Technician',stock:'Stock helper'};
@@ -53,6 +66,10 @@
     +'.as-logo{width:28px;height:28px;border-radius:7px;background:var(--as-accent);color:#fff;display:grid;place-items:center;font-size:12px;font-weight:700;letter-spacing:.02em;flex:none}'
     +'.as-nav{display:flex;flex-direction:column;gap:2px;min-width:0}'
     +'.as-group{font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--as-muted);padding:14px 10px 4px}'
+    +'.as-side button.as-fold{display:flex;align-items:center;gap:6px;width:100%;min-height:34px;margin-top:8px;padding:6px 10px;border:0;border-radius:6px;background:none;font:inherit;font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--as-muted);text-align:left;cursor:pointer}'
+    +'.as-side button.as-fold:hover{color:var(--as-ink)}.as-fold svg{transition:transform .15s}.as-fold[aria-expanded="true"] svg{transform:rotate(90deg)}'
+    +'.as-fold .as-n{margin-left:auto;font-weight:500;letter-spacing:0;text-transform:none}'
+    +'.as-sub{display:flex;flex-direction:column;gap:2px}.as-sub[hidden]{display:none}'
     +'.as-side a.as-item,.as-side button.as-item{display:flex;align-items:center;gap:10px;min-height:38px;padding:8px 10px;border-radius:6px;border:0;background:none;width:100%;text-align:left;font:inherit;text-decoration:none;color:var(--as-muted);white-space:nowrap;cursor:pointer}'
     +'.as-side .as-item:hover{color:var(--as-ink)}'
     +'.as-side .as-item[aria-current="page"]{background:var(--as-active);color:var(--as-ink)}'
@@ -69,7 +86,7 @@
     +'html.as-on .as-side{width:min(290px,86vw);z-index:70;transform:translateX(-102%);padding-bottom:max(16px,env(safe-area-inset-bottom,0px))}'
     +'html.as-on.as-open .as-side{transform:none}'
     +'html.as-on.as-open .as-scrim{display:block;position:fixed;inset:0;z-index:65;background:rgba(0,0,0,.5);border:0;padding:0;width:100%;cursor:default}'
-    +'.as-side a.as-item,.as-side button.as-item{min-height:44px}'
+    +'.as-side a.as-item,.as-side button.as-item,.as-side button.as-fold{min-height:44px}'
     +'html.as-on .as-tabs{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--as-side);border-top:1px solid var(--as-line);padding-bottom:env(safe-area-inset-bottom,0px)}'
     +'.as-tabs a,.as-tabs button{flex:1 1 0;min-width:0;height:60px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;border:0;background:none;font:inherit;font-size:11px;color:var(--as-muted);text-decoration:none;cursor:pointer;padding:0 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
     +'.as-tabs [aria-current="page"],.as-tabs [aria-expanded="true"]{color:#fff}'
@@ -113,12 +130,22 @@
   function saved(){
     try{const a=JSON.parse(localStorage.getItem(okey())||'null');return Array.isArray(a)?a.filter(k=>typeof k==='string'):null}catch(e){return null}
   }
+  const page=k=>NAV.find(n=>n.k===k);
+  /* This role's groups, each holding only the pages the role can open. Empty groups are left out. */
+  function groups(){
+    return GROUPS[kind()].map(g=>({...g,items:g.keys.map(page).filter(n=>n&&n.roles.includes(user.role))})).filter(g=>g.items.length);
+  }
+  /* Which groups each person has folded, kept on this device under their email. */
+  const fkey=()=>'shell:fold:'+String(user&&user.email||'').toLowerCase();
+  function folds(){try{const o=JSON.parse(localStorage.getItem(fkey())||'{}');return o&&typeof o==='object'?o:{}}catch(e){return {}}}
+  /* A group opens by itself when it holds the page you are on. A fold made on this page wins until you leave it. */
+  const now={};
+  const isOpen=(g,f)=>!g.name||(g.name in now?now[g.name]:g.items.some(n=>n.k===here)||(typeof f[g.name]==='boolean'?f[g.name]:g.open));
   /* Pages this role can open, in this person's order. Pages missing from a saved order keep their standard place at the end. */
   function mine(){
-    let items=NAV.filter(n=>n.roles.includes(user.role));const o=saved();
-    if(user.role==='tech'){const at=n=>{const i=TECH_ORDER.indexOf(n.k);return i<0?1e3+NAV.indexOf(n):i};items=items.slice().sort((a,b)=>at(a)-at(b))}
+    const items=[].concat(...groups().map(g=>g.items)),o=saved();
     if(!o)return {items,custom:false};
-    const at=n=>{const i=o.indexOf(n.k);return i<0?1e3+NAV.indexOf(n):i};
+    const at=n=>{const i=o.indexOf(n.k);return i<0?1e3+items.indexOf(n):i};
     return {items:items.slice().sort((a,b)=>at(a)-at(b)),custom:true};
   }
 
@@ -126,17 +153,21 @@
     if(!user){root.classList.remove('as-on','as-open');return}
     const can=n=>n.roles.includes(user.role),m=mine(),items=m.items;
     let h='';
-    /* Section headings only make sense in the standard order. */
-    const head=n=>user.role==='tech'?TECH_GROUP[n.k]:n.group;
-    for(const n of items){if(head(n)&&!m.custom)h+=`<div class="as-group">${head(n)}</div>`;h+=link(n,'as-item')}
+    /* Someone who set their own order (Settings, My menu) gets one plain list in that order, without groups. */
+    if(m.custom)h=items.map(n=>link(n,'as-item')).join('');
+    else{const f=folds();groups().forEach((g,i)=>{
+      const on=isOpen(g,f),list=g.items.map(n=>link(n,'as-item')).join('');
+      h+=g.name?`<button type="button" class="as-fold" data-as="fold" data-g="${esc(g.name)}" aria-expanded="${on}" aria-controls="as-g${i}">${ic(CHEV)}<span>${esc(g.name)}</span>${on?'':`<span class="as-n">${g.items.length}</span>`}</button><div class="as-sub" id="as-g${i}"${on?'':' hidden'}>${list}</div>`:list;
+    })}
     side.innerHTML=`<a class="as-brand" href="${base}home/"><span class="as-logo">CA</span>City Appliance</a>
       <nav class="as-nav" aria-label="Pages">${h}</nav>
       <div class="as-foot">${can(SETTINGS)?link(SETTINGS,'as-item'):''}
         <div class="as-who"><b>${esc(user.display_name||user.email||'')}</b>${esc(ROLE[roleKey(user)]||'')}</div>
         <button type="button" class="as-item" data-as="theme"></button>
         <button type="button" class="as-item" data-a="signout" data-as="signout">${ic('<path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H9"/>')}<span>Sign out</span></button></div>`;
-    /* Phones: the first four pages this role can use, then More. */
-    tabs.innerHTML=items.slice(0,4).map(n=>link(n,'')).join('')
+    /* Phones: four pages, then More. The standard four for this role, or the first four of this person's own order. */
+    const four=m.custom?items.slice(0,4):BAR[kind()].map(page).filter(n=>n.roles.includes(user.role)).concat(items).filter((n,i,a)=>a.indexOf(n)===i).slice(0,4);
+    tabs.innerHTML=four.map(n=>link(n,'')).join('')
       +`<button type="button" data-as="more" aria-controls="as-side" aria-expanded="false">${ic(MORE)}<span>More</span></button>`;
     if(bar){
       const jobs=['admin','csr','tech'].includes(user.role),office=['admin','csr'].includes(user.role);
@@ -152,6 +183,13 @@
     if(e.target===scrim){open(false);return}
     const el=e.target.closest('[data-as]');if(!el)return;
     if(el.dataset.as==='theme'){AppShell.setTheme(root.dataset.theme==='dark'?'light':'dark');return}
+    if(el.dataset.as==='fold'){
+      /* Fold a group open or closed and remember it on this device. */
+      const g=groups().find(x=>x.name===el.dataset.g);if(!g)return;
+      const f=folds(),on=!isOpen(g,f);
+      now[g.name]=on;f[g.name]=on;try{localStorage.setItem(fkey(),JSON.stringify(f))}catch(x){}
+      draw();const b=side.querySelector(`[data-as="fold"][data-g="${g.name}"]`);if(b)b.focus();return;
+    }
     if(el.dataset.as==='more')open(!root.classList.contains('as-open'));
     if(el.dataset.as==='signout'){
       /* Newer pages handle data-a="signout" themselves. Older pages have their own Sign out button: press it. */

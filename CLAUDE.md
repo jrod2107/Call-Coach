@@ -78,10 +78,15 @@ This file is public (the repository is public). Never put secrets, customer deta
 ## Layout rules
 
 - One menu on every page (`shell.js`): left side on desktop, bottom bar on phones with at most five items. The
-  standard order is the same for everyone, except technicians: they get "My day" (Home, Schedule, Parts desk,
-  End of day, which are also their phone bar) and then "More" for the rest. Home is their Tech Home: today's
-  visits, the End of day status and their parts. Each person can reorder their own menu in Settings, under My menu;
+  standard menu is in groups that fold open and closed (`GROUPS` in `shell.js`). Office roles: Home, then Calls
+  (Call intake, To book, Work orders, Service zones), Jobs (Schedule, Jobs, Triage, Job pricing, End of day) and
+  Parts (Parts desk, Stock); phone bar Home, Call intake, To book, Schedule. Technicians: "My day" (Home, Schedule,
+  Parts desk, End of day, also their phone bar), then Jobs and Tools, folded at first. Home is their Tech Home:
+  today's visits, the End of day status and their parts. Folds are kept on the device; the group holding the open
+  page opens by itself. Each person can reorder their own menu in Settings, under My menu (a plain list, no groups);
   that order is kept on the device and never changes which pages a role can open.
+- Jobs is for finding a job and for loose ends (Not scheduled, To clean up, Find a job). Each day's visits are on
+  Schedule, not Jobs.
 - Light or dark view is each person's choice (Settings, My account, or the button at the bottom of the menu), kept on
   the device. `shell.js` sets `<html data-theme="light|dark">` before the page draws; dark colours go under
   `[data-theme="dark"]`, never `@media (prefers-color-scheme)`, so the choice wins over the device setting.
