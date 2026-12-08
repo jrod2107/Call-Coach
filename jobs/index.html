@@ -78,9 +78,6 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
 }
 </style>
 <style>
-.daynav{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px}
-.daynav input[type=date]{width:auto}
-.daynav b{font-size:16px}
 .kv{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px}
 .kv dt{color:var(--muted);font-size:12px;font-weight:600;padding-top:2px}
 .kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
@@ -115,8 +112,6 @@ const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;'
 const pill=(l,t)=>`<span class="pill ${t||''}">${esc(l)}</span>`;
 const money=c=>c==null?'':'$'+(c/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
 const dayKey=d=>new Date(d).toLocaleDateString('en-CA',{timeZone:TZ});
-const today=()=>dayKey(Date.now());
-const addDays=(iso,n)=>{const d=new Date(iso+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10)};
 const fmtDay=iso=>new Date(iso+'T12:00:00Z').toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',timeZone:'UTC'});
 const fmtTime=d=>new Date(d).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',timeZone:TZ});
 const fmtWhen=d=>d?new Date(d).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:TZ}):'';
@@ -127,8 +122,9 @@ const phone=p=>{const d=String(p||'').replace(/\D/g,'');return d.length===10?`($
 const STATUS={'needs scheduling':['Needs scheduling','warn'],scheduled:['Scheduled','info'],'in progress':['In progress','good'],'complete unrated':['Complete','good'],'complete rated':['Complete','good'],'user canceled':['Cancelled','bad'],'pro canceled':['Cancelled','bad']};
 const stat=j=>{const s=STATUS[j.work_status]||[j.work_status||'Unknown',''];return pill(s[0],s[1])};
 const closed=j=>/complete|cancel/.test(j.work_status||'');
-const TABS=[['day','Day'],['unscheduled','Not scheduled'],['cleanup','To clean up'],['find','Find a job']];
-const S={session:null,me:null,aal:null,next:null,mfa:null,jobs:[],stale:[],cleanF:'owed',partsBy:{},found:null,tab:'day',day:today(),q:'',loading:false,err:'',dlg:null,det:null,log:null,busy:''};
+/* Jobs is for finding a job and for loose ends. The day's visits are on Schedule (and Home for technicians). */
+const TABS=[['unscheduled','Not scheduled'],['cleanup','To clean up'],['find','Find a job']];
+const S={session:null,me:null,aal:null,next:null,mfa:null,jobs:[],stale:[],cleanF:'owed',partsBy:{},found:null,tab:'',last:'',q:'',loading:false,err:'',dlg:null,det:null,log:null,busy:''};
 const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
 const allowed=()=>!!S.me&&['csr','admin','tech'].includes(S.me.role);
 const seesAll=()=>office()||(S.me&&S.me.role==='tech'&&S.me.senior);
@@ -147,12 +143,11 @@ async function checkAal(){
 async function load(){
   if(fromHash())find();
   S.loading=true;render();
-  const from=new Date(Date.now()-14*864e5).toISOString(),to=new Date(Date.now()+46*864e5).toISOString();
   const [a,b]=await Promise.all([
-    SB.from('jobs').select('*').is('deleted_at',null).gte('scheduled_start',from).lte('scheduled_start',to).order('scheduled_start').limit(2000),
+    SB.from('jobs').select('synced_at').order('synced_at',{ascending:false,nullsFirst:false}).limit(1),
     SB.from('jobs').select('*').is('deleted_at',null).is('scheduled_start',null).gte('hcp_created_at',new Date(Date.now()-60*864e5).toISOString()).order('hcp_created_at',{ascending:false}).limit(300)]);
   S.loading=false;
-  if(a.error||b.error)S.err=(a.error||b.error).message;else{S.err='';S.jobs=(a.data||[]).concat(b.data||[])}
+  if(a.error||b.error)S.err=(a.error||b.error).message;else{S.err='';S.jobs=b.data||[];S.last=((a.data||[])[0]||{}).synced_at||''}
   render();
   loadExtras();
 }
@@ -271,10 +266,10 @@ function rowsHtml(rows,showDay){
       <td>${stat(j)} ${partsPill(j)}${S.tab==='cleanup'?'<br><span class="muted">'+esc(staleWhy(j))+'</span>':''}${j.balance_cents>0&&(S.tab==='cleanup'||/complete/.test(j.work_status||''))?' '+pill('Balance '+money(j.balance_cents),'warn'):''}</td></tr>`).join('')}</tbody></table></div>`
     :`<div class="empty">${S.loading?'Loading…':'No jobs here.'}</div>`}
 function vMain(){
-  const dayJobs=S.jobs.filter(j=>j.scheduled_start&&dayKey(j.scheduled_start)===S.day).sort((a,b)=>new Date(a.scheduled_start)-new Date(b.scheduled_start));
   const uns=S.jobs.filter(j=>!j.scheduled_start&&!closed(j));
-  const last=S.jobs.reduce((m,j)=>j.synced_at>m?j.synced_at:m,'');
-  const open=dayJobs.filter(j=>!closed(j)).length;
+  const last=S.last;
+  /* Office and senior technicians start on Not scheduled; other technicians on Find a job. */
+  if(!S.tab)S.tab=seesAll()?'unscheduled':'find';
   return `<header class="top"><h1>Jobs</h1>
    <span class="grow"></span>
    ${S.me.role==='admin'?`<button data-a="sync">${S.busy==='sync'?'Syncing…':'Sync now'}</button><button data-a="log">Who viewed</button>`:''}
@@ -282,12 +277,10 @@ function vMain(){
   <div class="wrap">
    ${S.err?`<div class="notice bad">Could not load jobs: ${esc(S.err)}</div>`:''}
    ${!seesAll()?`<div class="notice" style="margin-top:0">${S.me.hcp_employee_id?'You see the jobs assigned to you, from two days back to five days ahead.':'Your account is not linked to your Housecall Pro login yet, so no jobs show. Ask Jake to check that both use the same email.'}</div>`:''}
-   <p class="muted" style="margin:0 0 6px">Copied from Housecall Pro${last?', last updated '+esc(fmtWhen(last)):''}. To change a job, use Housecall Pro for now.</p>
+   <p class="muted" style="margin:0 0 6px">Copied from Housecall Pro${last?', last updated '+esc(fmtWhen(last)):''}. To change a job, use Housecall Pro for now. Each day's visits are on <a href="../schedule/">Schedule</a>.</p>
    <div class="tabs">${TABS.map(([k,l])=>k==='cleanup'&&!seesAll()?'':`<button aria-pressed="${S.tab===k}" data-a="tab" data-t="${k}">${l}${k==='unscheduled'?` <span class="n${uns.length?' hot':''}">${uns.length}</span>`:k==='cleanup'?` <span class="n${S.stale.length?' hot':''}">${S.stale.length}</span>`:''}</button>`).join('')}</div>
-   ${S.tab==='day'?`<div class="daynav"><button data-a="day" data-n="-1" aria-label="Previous day">←</button><button data-a="day" data-n="0">Today</button><button data-a="day" data-n="1" aria-label="Next day">→</button>
-      <input type="date" id="dayPick" value="${esc(S.day)}" aria-label="Pick a day"><b>${esc(fmtDay(S.day))}</b><span class="muted">${dayJobs.length} job${dayJobs.length===1?'':'s'}${dayJobs.length?', '+open+' still open':''}</span></div>
-     <div class="panel">${rowsHtml(dayJobs,false)}</div>`
-    :S.tab==='unscheduled'?`<div class="panel">${rowsHtml(uns,true)}</div>`
+   ${S.tab==='unscheduled'?`<p class="muted" style="margin:0 0 10px">Jobs from the last 60 days with no visit booked. Call these customers to book. If a customer decided not to go ahead, cancel the job in Housecall Pro; it drops off this list within about an hour.</p>
+      <div class="panel">${rowsHtml(uns,true)}</div>`
     :S.tab==='cleanup'?`<p class="muted" style="margin:0 0 10px">Jobs since ${esc(fmtDay(CLEAN_FROM))} that are still open in Housecall Pro after their visit date, or never scheduled for over 30 days. Each one should be finished, rescheduled or cancelled in Housecall Pro so that reports and history are accurate. A job drops off this list within about an hour of being fixed there.</p>
       <div class="row" style="margin-bottom:10px">${CLEAN.map(([k,l])=>{const n=S.stale.filter(j=>cleanKind(j)===k);return `<button class="small${S.cleanF===k?' primary':''}" data-a="cleanf" data-k="${k}">${l} · ${n.length}${k==='owed'&&n.length?' · '+money(n.reduce((t,j)=>t+(j.balance_cents||0),0)):''}</button>`}).join('')}</div>
       <div class="panel">${rowsHtml(S.stale.filter(j=>cleanKind(j)===S.cleanF),true)}</div>`
@@ -344,7 +337,6 @@ function closeDlg(){S.dlg=null;S.det=null;const d=$('dlg');if(d.open)d.close()}
 /* ---------- actions ---------- */
 const A={
   tab:d=>{S.tab=d.t;render();if(d.t==='find'){const q=$('q');if(q)q.focus()}},
-  day:d=>{S.day=d.n==='0'?today():addDays(S.day,+d.n);render()},
   refresh:()=>load(),
   cleanf:d=>{S.cleanF=d.k;render()},
   open:d=>openJob(d.id),
@@ -365,7 +357,6 @@ const A={
 document.addEventListener('click',e=>{const el=e.target.closest('[data-a]');if(!el||!A[el.dataset.a])return;
   if(el.dataset.a==='open'&&e.target.closest('button,select,input,a'))return;
   A[el.dataset.a](el.dataset,el)});
-document.addEventListener('change',e=>{if(e.target.id==='dayPick'&&e.target.value){S.day=e.target.value;render()}});
 document.addEventListener('input',e=>{if(e.target.id==='q')S.q=e.target.value;if(e.target.id==='mfaCode')e.target.value=e.target.value.replace(/\D/g,'').slice(0,6)});
 document.addEventListener('submit',async e=>{e.preventDefault();
   if(e.target.id==='findForm'){find();return}
