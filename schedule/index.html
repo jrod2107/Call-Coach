@@ -195,7 +195,12 @@ const COLORS=['#1f62d6','#b45309','#0f766e','#7c3aed','#be185d'];
 const hasPt=p=>!!p&&typeof p.lat==='number'&&typeof p.lng==='number';
 const midnight=iso=>{for(const h of [5,6]){const d=new Date(`${iso}T0${h}:00:00Z`);if(parseInt(d.toLocaleString('en-US',{timeZone:TZ,hour:'numeric',hour12:false}),10)%24===0)return d}return new Date(iso+'T06:00:00Z')};
 const rWindow=j=>{const a=new Date(j.start),e=j.window?new Date(a.getTime()+j.window*6e4):j.end&&new Date(j.end);return fmtTime(a)+(e?' to '+fmtTime(e):'')};
-const rTechs=j=>Array.isArray(j.techs)&&j.techs.length?j.techs:[NOBODY];
+/* While the techs ride together (crewTogether in intake/schedule-settings.js), the day is one crew route.
+   Set crewTogether to false when they run separate routes: each tech then gets their own route, and a job
+   with two techs on it (an install, a big job) is pinned in both routes so they meet there at the booked time. */
+const CREW='Crew (riding together)';
+const rTechs=j=>!(Array.isArray(j.techs)&&j.techs.length)?[NOBODY]:SET.crewTogether?[CREW]:j.techs;
+const shared=j=>!SET.crewTogether&&Array.isArray(j.techs)&&j.techs.length>1;
 const mins=n=>n<60?Math.round(n)+' min':Math.floor(n/60)+' hr '+Math.round(n%60)+' min';
 async function loadRoute(force){
   const day=S.day;
@@ -235,9 +240,9 @@ const sKey=j=>j.id+':'+(j.visit||0);
 const hourOf=iso=>{const p=new Date(iso).toLocaleString('en-US',{timeZone:TZ,hour:'numeric',minute:'numeric',hour12:false}).split(':');return (parseInt(p[0],10)%24)+parseInt(p[1]||'0',10)/60};
 const fixedStatus=j=>/progress|complete/i.test(j.status||'');
 /* Pinned: the office pinned it, or it is already under way or done, or its notes name a time of day. */
-const autoPin=j=>fixedStatus(j)||!hasPt(j)||!!(RS&&RS.timedNote(j.time_notes));
+const autoPin=j=>fixedStatus(j)||!hasPt(j)||shared(j)||!!(RS&&RS.timedNote(j.time_notes));
 const pinned=j=>{const k=sKey(j);return k in S.pins?S.pins[k]:autoPin(j)};
-const techEvents=t=>((S.route&&S.route.events)||[]).filter(e=>!(e.techs||[]).length||e.techs.includes(t));
+const techEvents=t=>((S.route&&S.route.events)||[]).filter(e=>t===CREW||!(e.techs||[]).length||e.techs.includes(t));
 function stopsFor(t){
   const R=routeOf(t),pts=[];const blocks=SET.blocks||{AM:[9,13],PM:[13,17]};
   const stops=R.stops.map(x=>{const j=x.j,st=+new Date(j.start);
@@ -324,13 +329,14 @@ function vRoute(){
         <div class="stop"><span class="n${x.ok?'':' off'}" ${x.ok?`style="background:${c}"`:''}>${x.ok?n:'?'}</span>
          <span class="m"><a href="${j.number?'../jobs/#find='+encodeURIComponent(j.number):'../jobs/'}"><b>${esc(rWindow(j))}</b> · ${esc(j.name||'No name')}</a><br><span class="muted">${esc([j.street,j.city].filter(Boolean).join(', ')||'No address')}</span>
          ${x.ok?'':'<br><span class="muted">Not on the map: Housecall Pro has no map position for this address.</span>'}
+         ${shared(j)?`<span class="tn"><b>Shared job:</b> ${esc(j.techs.join(' and '))}. Pinned so both routes meet here.</span>`:''}
          ${(j.time_notes||[]).map(tn=>`<span class="tn"><b>Customer note:</b> ${esc(tn)}</span>`).join('')}
          ${s[0]?`<br><span class="pill ${s[1]}">${esc(s[0])}</span>`:''}</span>
          ${x.ok&&!fixedStatus(j)?`<button class="pinbtn" data-a="pin" data-k="${esc(sKey(j))}" data-t="${esc(t)}" aria-pressed="${pinned(j)}" title="A pinned stop keeps its place and time in suggestions">${pinned(j)?'Pinned':'Pin'}</button>`:''}</div>`}).join('')
       +(R.back?`<div class="leg">Back to the shop: ${mins(R.back.min)} · ${R.back.mi.toFixed(1)} mi</div>`:'')
       +(RS&&hasPt(SHOP)&&R.stops.length>1&&!S.sugg[t]?`<div class="tools"><button class="primary btn" data-a="suggest" data-t="${esc(t)}">Suggest a better order</button></div>`:'')
       +vSuggest(t)}).join('')}</div></div>
-  <p class="muted foot">Stops are in the order they are booked. Drive times in the list are estimates from straight-line distance, not live traffic, and the shop's map position is approximate. Pin a stop to keep its place and time when you ask for a suggestion; stops already started, and stops whose customer notes name a time of day, are pinned for you. Read from Housecall Pro${S.route.fetched?' at '+fmtTime(S.route.fetched):''}.</p>`;
+  <p class="muted foot">Stops are in the order they are booked. Drive times in the list are estimates from straight-line distance, not live traffic, and the shop's map position is approximate. Pin a stop to keep its place and time when you ask for a suggestion; stops already started, stops whose customer notes name a time of day, and jobs two techs share are pinned for you. Read from Housecall Pro${S.route.fetched?' at '+fmtTime(S.route.fetched):''}.</p>`;
 }
 function vBlocks(){const E=(S.route&&S.route.events)||[];if(!E.length)return '';
   return `<div class="blocks"><b>Calendar blocks this day:</b> ${E.map(e=>esc((e.all_day?'All day':fmtTime(e.start)+' to '+fmtTime(e.end))+' · '+(e.name||'Block')+((e.techs||[]).length?' ('+e.techs.join(', ')+')':''))).join('; ')}</div>`}

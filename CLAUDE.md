@@ -56,7 +56,9 @@ This file is public (the repository is public). Never put secrets, customer deta
   of the day, pinned stops keep their place and time, calendar blocks are walls, and each stop is checked
   against the customer's arrival window (not the 1-hour calendar block); a later window means "confirm with the
   customer". Drive times come from Google (server function `route-times`, map positions only, office roles with
-  the 6-digit code); without Google it falls back to the straight-line estimate and says so.
+  the 6-digit code); without Google it falls back to the straight-line estimate and says so. While
+  `crewTogether` is true in `intake/schedule-settings.js` the day is one crew route; set it to false when the
+  techs run separate routes, and a job with two techs is then pinned in both routes so they meet there.
 - Roles live in `profiles`: `admin`, `csr` (office), `tech`, `stock`, `pending`. Manager is `csr` with
   `manager = true`. Parts lead is `csr` with `parts_lead = true`: it can cancel a part, receive supplier invoices
   and see the intake "Other" lists, nothing else a manager can. Senior technician is `tech` with `senior = true`.
