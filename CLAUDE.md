@@ -84,8 +84,7 @@ This file is public (the repository is public). Never put secrets, customer deta
   enforces access; keep these page checks in step with `shell.js` when a role changes.
 - There is no test copy of the site or database. Changes go straight to live.
 - No idle sign-out. No spending limits on the AI-backed server functions.
-- Free Supabase plan (no provider backups, can pause) and GitHub Pages hosting: both must change before
-  payments or a customer portal.
+- GitHub Pages hosting must change before payments or a customer portal. (Supabase is on the Pro plan.)
 
 ## Layout rules
 
