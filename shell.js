@@ -1,6 +1,7 @@
 /* shell.js: the one menu every page shares.
 
-   Desktop: a dark menu down the left side. Phones: a bottom bar with at most five items, the last one opening
+   Desktop: a dark menu down the left side. The button with three lines at its top folds it away to a slim strip
+   of icons and brings it back; each person's choice is kept on their device. Phones: a bottom bar with at most five items, the last one opening
    the full menu. Pages that ask for it (data-bar="1") also get a top bar with job search and "New call".
 
    The menu is only a convenience: it shows the pages a role can use. What a person may actually read or change
@@ -51,6 +52,10 @@
     +'html.as-on .as-side{display:flex;flex-direction:column;gap:16px;position:fixed;top:0;left:0;bottom:0;width:var(--as-w);z-index:30;background:var(--as-side);color:var(--as-ink);padding:16px 12px;padding-top:max(16px,env(safe-area-inset-top,0px));overflow-y:auto}'
     +'.as-brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:15px;color:var(--as-ink);text-decoration:none;padding:0 4px}'
     +'.as-logo{width:28px;height:28px;border-radius:7px;background:var(--as-accent);color:#fff;display:grid;place-items:center;font-size:12px;font-weight:700;letter-spacing:.02em;flex:none}'
+    +'.as-head{display:flex;align-items:center;gap:6px;min-width:0}.as-head .as-brand{gap:8px;white-space:nowrap;min-width:0}'
+    +'.as-side button.as-burger{flex:none;width:36px;height:44px;margin:-8px 0 -8px -4px;display:grid;place-items:center;border:0;border-radius:6px;background:none;color:var(--as-muted);cursor:pointer;padding:0}'
+    +'.as-side button.as-burger:hover{color:var(--as-ink);background:var(--as-active)}'
+    +'.as-side button.as-burger:focus-visible{outline:2px solid #82b4ff;outline-offset:1px}'
     +'.as-nav{display:flex;flex-direction:column;gap:2px;min-width:0}'
     +'.as-group{font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--as-muted);padding:14px 10px 4px}'
     +'.as-side a.as-item,.as-side button.as-item{display:flex;align-items:center;gap:10px;min-height:38px;padding:8px 10px;border-radius:6px;border:0;background:none;width:100%;text-align:left;font:inherit;text-decoration:none;color:var(--as-muted);white-space:nowrap;cursor:pointer}'
@@ -64,7 +69,18 @@
     +'.as-bar form{flex:1;max-width:420px;display:flex;margin:0}.as-bar input{width:100%}'
     +'.as-bar .as-grow{flex:1}html.as-on .as-bar:empty{display:none}'
     +'.as-bar a.as-new{display:inline-flex;align-items:center;gap:6px;font-weight:600;text-decoration:none;white-space:nowrap;padding:7px 12px;border-radius:6px;background:var(--accent,#1f62d6);color:var(--accent-ink,#fff);border:1px solid var(--accent,#1f62d6)}'
+    /* Wide screens only: the menu folded away to a slim strip of icons. Each icon keeps its name as a tooltip. */
+    +'@media (min-width:861px){'
+    +'html.as-mini{--as-w:60px}'
+    +'html.as-mini .as-side{padding-left:8px;padding-right:8px;overflow-x:hidden}'
+    +'html.as-mini .as-brand,html.as-mini .as-who,html.as-mini .as-item span,html.as-mini .as-fold{display:none}'
+    +'html.as-mini .as-side button.as-burger{margin-left:0;width:44px}'
+    +'html.as-mini .as-side .as-item{justify-content:center;padding-left:0;padding-right:0;min-height:44px}'
+    +'html.as-mini .as-group{height:1px;padding:0;margin:8px 10px;background:var(--as-line);font-size:0}'
+    +'html.as-mini .as-sub[hidden]{display:flex}'
+    +'}'
     +'@media (max-width:860px){'
+    +'.as-side button.as-burger{display:none}'
     +'html.as-on body{margin-left:0!important;margin-bottom:calc(60px + env(safe-area-inset-bottom,0px))!important}'
     +'html.as-on .as-side{width:min(290px,86vw);z-index:70;transform:translateX(-102%);padding-bottom:max(16px,env(safe-area-inset-bottom,0px))}'
     +'html.as-on.as-open .as-side{transform:none}'
@@ -96,9 +112,19 @@
     const p=themePref(),t=p==='auto'?(dark&&dark.matches?'dark':'light'):p;
     root.dataset.theme=t;root.style.colorScheme=t;
     const b=side.querySelector('[data-as="theme"]');
-    if(b)b.innerHTML=ic(t==='dark'?SUN:MOON)+'<span>'+(t==='dark'?'Light view':'Dark view')+'</span>';
+    if(b){b.innerHTML=ic(t==='dark'?SUN:MOON)+'<span>'+(t==='dark'?'Light view':'Dark view')+'</span>';b.title=t==='dark'?'Light view':'Dark view'}
   }
   if(dark){try{dark.addEventListener('change',applyTheme)}catch(e){dark.addListener&&dark.addListener(applyTheme)}}
+  /* The side menu folded away or showing (wide screens). Kept on this device, under the person's email, like the view. */
+  const MINI='shell:menu';
+  const mkey=()=>{const e=user&&user.email||lastEmail;return e?MINI+':'+String(e).toLowerCase():MINI};
+  const isMini=()=>{try{return localStorage.getItem(mkey())==='folded'}catch(e){return false}};
+  function applyMini(){
+    const on=isMini();root.classList.toggle('as-mini',on);
+    const b=side.querySelector('[data-as="burger"]');if(!b)return;
+    const t=on?'Show the menu':'Fold the menu away';
+    b.setAttribute('aria-expanded',on?'false':'true');b.setAttribute('aria-label',t);b.title=t;
+  }
   const SUN='<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>';
   const MOON='<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>';
 
@@ -108,7 +134,7 @@
   applyTheme();
   let bar=null;
   if(D.bar==='1'){bar=document.createElement('header');bar.className='as-bar'}
-  const link=(n,cls)=>`<a class="${cls}" href="${base+n.href||'./'}"${n.k===here?' aria-current="page"':''}>${ic(n.icon)}<span>${esc(n.label)}</span></a>`;
+  const link=(n,cls)=>`<a class="${cls}" href="${base+n.href||'./'}" title="${esc(n.label)}"${n.k===here?' aria-current="page"':''}>${ic(n.icon)}<span>${esc(n.label)}</span></a>`;
   const okey=()=>'shell:order:'+String(user&&user.email||'').toLowerCase();
   function saved(){
     try{const a=JSON.parse(localStorage.getItem(okey())||'null');return Array.isArray(a)?a.filter(k=>typeof k==='string'):null}catch(e){return null}
@@ -123,18 +149,18 @@
   }
 
   function draw(){
-    if(!user){root.classList.remove('as-on','as-open');return}
+    if(!user){root.classList.remove('as-on','as-open','as-mini');return}
     const can=n=>n.roles.includes(user.role),m=mine(),items=m.items;
     let h='';
     /* Section headings only make sense in the standard order. */
     const head=n=>user.role==='tech'?TECH_GROUP[n.k]:n.group;
     for(const n of items){if(head(n)&&!m.custom)h+=`<div class="as-group">${head(n)}</div>`;h+=link(n,'as-item')}
-    side.innerHTML=`<a class="as-brand" href="${base}home/"><span class="as-logo">CA</span>City Appliance</a>
+    side.innerHTML=`<div class="as-head"><button type="button" class="as-burger" data-as="burger" aria-controls="as-side">${ic(MORE)}</button><a class="as-brand" href="${base}home/"><span class="as-logo">CA</span>City Appliance</a></div>
       <nav class="as-nav" aria-label="Pages">${h}</nav>
       <div class="as-foot">${can(SETTINGS)?link(SETTINGS,'as-item'):''}
         <div class="as-who"><b>${esc(user.display_name||user.email||'')}</b>${esc(ROLE[roleKey(user)]||'')}</div>
         <button type="button" class="as-item" data-as="theme"></button>
-        <button type="button" class="as-item" data-a="signout" data-as="signout">${ic('<path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H9"/>')}<span>Sign out</span></button></div>`;
+        <button type="button" class="as-item" data-a="signout" data-as="signout" title="Sign out">${ic('<path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H9"/>')}<span>Sign out</span></button></div>`;
     /* Phones: the first four pages this role can use, then More. */
     tabs.innerHTML=items.slice(0,4).map(n=>link(n,'')).join('')
       +`<button type="button" data-as="more" aria-controls="as-side" aria-expanded="false">${ic(MORE)}<span>More</span></button>`;
@@ -144,7 +170,7 @@
         +(office?`<span class="as-grow"></span><a class="as-new" href="${base}intake/">+ New call</a>`:'');
     }
     root.classList.add('as-on');
-    applyTheme();
+    applyTheme();applyMini();
   }
   function open(on){root.classList.toggle('as-open',on);const m=tabs.querySelector('[data-as="more"]');if(m)m.setAttribute('aria-expanded',on?'true':'false')}
 
@@ -152,6 +178,10 @@
     if(e.target===scrim){open(false);return}
     const el=e.target.closest('[data-as]');if(!el)return;
     if(el.dataset.as==='theme'){AppShell.setTheme(root.dataset.theme==='dark'?'light':'dark');return}
+    if(el.dataset.as==='burger'){
+      try{isMini()?localStorage.removeItem(mkey()):localStorage.setItem(mkey(),'folded')}catch(x){}
+      applyMini();return;
+    }
     if(el.dataset.as==='more')open(!root.classList.contains('as-open'));
     if(el.dataset.as==='signout'){
       /* Newer pages handle data-a="signout" themselves. Older pages have their own Sign out button: press it. */
