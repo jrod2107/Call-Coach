@@ -100,6 +100,9 @@ function newJobPoints(){
   return SP.jobPoints({tags:apps,customer_tags:biz?["Commercial"]:[],desc:""},CFG).points;
 }
 function hourOf(t){ const p=parts(t); return p.hour+p.minute/60; }
+// Manufacturer warranty calls are booked further out (time for parts, and for more jobs near the address).
+// The intake page says whether this call is one; the number of days is in schedule-settings.js.
+function warrantyHold(){ let w=false; try{ w=!!(window.mfrWarrantyCall&&window.mfrWarrantyCall()); }catch(e){} return w?Math.max(0,Number(CFG.warrantyMinDays)||0):0; }
 
 /* ---------- data ---------- */
 let rankData=null, rankAt=0, rankSeq=0, rankErr="";
@@ -166,7 +169,9 @@ function bestSpots(){
   (rankData.jobs||[]).forEach(j=>{ const d=byDay[dayKey(j.start)]; if(d) d.jobs.push(j); });
   (rankData.events||[]).forEach(e=>{ const d=byDay[dayKey(e.start)]; if(d) d.events.push(e); });
   const days=[];
+  const hold=warrantyHold(), firstOk=hold?addDays(dayKey(Date.now()),hold):"";
   Object.keys(byDay).forEach(k=>{
+    if(firstOk&&k<firstOk) return; // manufacturer warranty: too soon
     const d=byDay[k], dow=new Date(k+"T12:00:00Z").getUTCDay();
     if(!work.includes(dow)&&!d.jobs.length) return; // no work that day
     const pts=j=>SP.jobPoints(j,CFG).points, sum=js=>js.reduce((a,j)=>a+pts(j),0);
@@ -181,6 +186,7 @@ function bestSpots(){
   });
   const r=RT.rank(days,pt,CFG,{newPoints:newPts,blocks:CFG.blocks,blockCaps:CFG.blockCaps,hourOf});
   h+='<div class="hm">From '+where+'. This job counts '+fmtPts(newPts)+(newPts===1?' point':' points')+'.</div>';
+  if(hold) h+='<div class="note">Manufacturer warranty: days before <b>'+esc(dayLabel(firstOk))+'</b> are left out, so parts can get here and more jobs can be booked near it.</div>';
   if(r.far) return h+'<div class="note">About '+r.fromShop+' min from the shop, over the '+(CFG.farMinutes||45)+'-minute limit. Check with the technician before offering a day.</div></div>';
   if(r.farOut) h+='<div class="note">Far out, about '+r.fromShop+' min from the shop: only offered as the first stop of a morning, so the crew starts there and works back.</div>';
   if(!r.spots.length) return h+'<div class="note">No open spot in the next '+(CFG.rankDays||14)+' days within the point caps. Check with the technician.</div></div>';
@@ -230,7 +236,8 @@ function paint(){
   const today=dayKey(Date.now()), a=lastArea, an=norm(a);
   const inArea=k=>!!an&&by[k].jobs.some(j=>norm(j.city)===an);
 
-  if(a){ const hits=keys.filter(inArea);
+  const wHold=warrantyHold(), wFirst=wHold?addDays(today,wHold):"";
+  if(a){ const hits=keys.filter(inArea).filter(k=>!wFirst||k>=wFirst);
     h+=hits.length?'<div class="note script"><b>'+esc(a)+'</b> is already on the schedule '+hits.map(k=>'<b>'+esc(dayLabel(k))+'</b>').join(', ')+'. Aim for one of those days.</div>'
                   :'<div class="note">No <b>'+esc(a)+'</b> jobs booked in these 7 days yet.</div>'; }
   h+=bestSpots();
@@ -272,7 +279,7 @@ function paint(){
 /* ---------- wiring ---------- */
 // Repaint when anything the panel shows changes: the caller's city or address, or the new job's size.
 let lastSig="";
-function sig(){ const p=callerPoint(); return area()+"|"+(p?p.lat.toFixed(4)+","+p.lng.toFixed(4):"")+"|"+newJobPoints(); }
+function sig(){ const p=callerPoint(); return area()+"|"+(p?p.lat.toFixed(4)+","+p.lng.toFixed(4):"")+"|"+newJobPoints()+"|"+warrantyHold(); }
 function sync(){
   const on=P2.state().online;
   if(on!==wasOnline){ wasOnline=on; if(on) load(); else { data=null; rankData=null; err=""; loadedAt=0; paint(); } return; }
