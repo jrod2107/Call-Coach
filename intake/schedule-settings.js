@@ -46,6 +46,9 @@ window.SCHED_SETTINGS = {
   fill: { from: 4, bonusMinutes: 10 },
   // How many days ahead to rank (today is left out: same-day is offered separately).
   rankDays: 14,
+  // Manufacturer warranty calls: "Best spots" leaves out today and this many days after it, so parts can arrive
+  // and more jobs can be booked near the address. 3 means a Tuesday call is offered Friday at the earliest.
+  warrantyMinDays: 3,
   // Days that take bookings (0 = Sunday ... 6 = Saturday). Other days only show if a job is already on them.
   workDays: [1, 2, 3, 4, 5],
   // Drive estimate from straight-line distance (no outside map service).

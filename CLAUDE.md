@@ -59,6 +59,10 @@ This file is public (the repository is public). Never put secrets, customer deta
   the 6-digit code); without Google it falls back to the straight-line estimate and says so. While
   `crewTogether` is true in `intake/schedule-settings.js` the day is one crew route; set it to false when the
   techs run separate routes, and a job with two techs is then pinned in both routes so they meet there.
+- Manufacturer warranty calls on Call intake: inside the "Manufacturer warranty area" (plus the Lockhart zone) the
+  customer pays nothing; outside it the home owner pays the diagnostic fee and the manufacturer pays the part and
+  labor. The page works this out from the address, so "who's paying" is not asked. These calls are booked further
+  out: "Best spots" leaves out the first `warrantyMinDays` days (`intake/schedule-settings.js`).
 - Roles live in `profiles`: `admin`, `csr` (office), `tech`, `stock`, `pending`. Manager is `csr` with
   `manager = true`. Parts lead is `csr` with `parts_lead = true`: it can cancel a part, receive supplier invoices
   and see the intake "Other" lists, nothing else a manager can. Senior technician is `tech` with `senior = true`.
