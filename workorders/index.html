@@ -170,11 +170,14 @@ async function load(){
   S.mail.waiting=me.error?[]:(me.data||[]).filter(x=>x.attempts<3&&READER_DOWN.test(x.detail||''));
   const pr=await SB.from('work_order_source_processes').select('*').order('name');
   /* Jobs from the Hub's copy of Housecall Pro, to spot work orders whose job is already booked. */
-  const open=(w.data||[]).filter(x=>['new','contacting'].includes(x.status)&&!x.hcp_job_number);
+  const open=(w.data||[]).filter(x=>['draft','new','contacting'].includes(x.status)&&!x.hcp_job_number);
   if(open.length){const first=open.map(x=>x.received_on||String(x.created_at).slice(0,10)).sort()[0];
     const from=new Date(new Date(first+'T12:00:00Z').getTime()-30*864e5).toISOString();
     const rj=await SB.from('jobs').select(JOB_COLS).is('deleted_at',null).is('canceled_at',null).gte('hcp_created_at',from).order('hcp_created_at',{ascending:false}).limit(3000);
     S.recent=rj.error?[]:(rj.data||[])}else S.recent=[];
+  /* Jobs at the same street address, compared inside the database (addresses are not readable from the page). */
+  S.addr={};if(open.length){const am=await SB.rpc('work_order_address_matches');
+    if(!am.error)for(const r of (am.data||[]))(S.addr[r.work_order_id]=S.addr[r.work_order_id]||[]).push({job_number:String(r.job_number),sure:!!r.sure})}
   S.procs=pr.error?[]:(pr.data||[]);
   const bad=[w,e,i].find(r=>r.error);
   if(bad)S.err=bad.error.message;else{S.err='';S.rows=w.data||[];S.intakes=i.data||[];S.last={};for(const ev of (e.data||[]))if(!S.last[ev.work_order_id])S.last[ev.work_order_id]=ev}
@@ -249,6 +252,16 @@ function jobMatches(w){
   const hit=j=>{const cw=words(j.customer_name);return cw.includes(last)?2:nm.some(t=>cw.includes(t))?1:0};
   return S.recent.filter(j=>j.job_number&&!used.has(String(j.job_number))&&(j.hcp_created_at||'')>=since&&hit(j)
     &&((zip&&String(j.zip||'').slice(0,5)===zip)||(city&&String(j.city||'').trim().toLowerCase()===city))).sort((x,y)=>hit(y)-hit(x)).slice(0,3)}
+/* Same street address as a recent job. sure: the unit matches too. Otherwise it is the same building only. */
+const addrHits=w=>((S.addr||{})[w.id]||[]).slice().sort((a,b)=>(b.sure?1:0)-(a.sure?1:0));
+const unlinked=w=>['draft','new','contacting'].includes(w.status)&&!w.hcp_job_number;
+function bookedPill(w){
+  if(!unlinked(w))return'';
+  const a=addrHits(w)[0];
+  if(a&&a.sure)return pill('Already in Housecall Pro: job #'+a.job_number,'bad');
+  const m=jobMatches(w)[0];
+  if(a||m)return pill('May already be booked: job #'+(a||m).job_number,'info');
+  return''}
 const jobWhen=j=>j.scheduled_start?fmtWhen(j.scheduled_start):'not scheduled';
 const jobLine=j=>[j.customer_name,j.city,String(j.description||'').slice(0,70),jobWhen(j),j.work_status?String(j.work_status).replace(/_/g,' '):''].filter(Boolean).map(esc).join(' · ');
 function stageCell(w){
@@ -256,7 +269,7 @@ function stageCell(w){
   if(w.status==='draft')out.push(pill('Needs review','warn'));
   if(w.status==='new')out.push(pill('Not contacted yet','warn'));
   if(w.status==='contacting')out.push(pill('Trying to reach them','info'));
-  if(['new','contacting'].includes(w.status)&&!w.hcp_job_number){const m=jobMatches(w)[0];if(m)out.push(pill('May already be booked: job #'+m.job_number,'info'))}
+  {const b=bookedPill(w);if(b)out.push(b)}
   if(['new','contacting'].includes(w.status)&&w.hcp_job_number&&!w.intake_id)out.push(pill('In Housecall Pro as job #'+w.hcp_job_number+', not reached yet','info'));
   if(w.status==='booked')out.push(pill('Booked'+(w.hcp_job_number?' · job #'+w.hcp_job_number:''),'good'));
   if(w.status==='done')out.push(pill('Closed',''));
@@ -433,10 +446,20 @@ function procBox(name){const p=procFor(name),ed=S.procEdit,admin=S.me.role==='ad
   return admin&&String(name||'').trim()?`<div class="row"><span class="muted">No approval process is saved for this company.</span><button class="small" data-a="procedit">Add one</button></div>`:''}
 /* Shown at the top of an unlinked work order when a job in the Hub's copy looks like the same customer. */
 function matchBox(w){
-  if(!['new','contacting'].includes(w.status)||w.intake_id||w.hcp_job_number||S.hj.pick)return'';
-  const m=jobMatches(w);if(!m.length)return'';
-  return `<div class="notice info"><b>This may already be booked.</b> ${m.length===1?'A job':'These jobs'} in Housecall Pro ${m.length===1?'has':'have'} a matching name in the same area. Check it is the same customer before linking.
-    <div class="hits" style="margin-top:8px">${m.map(j=>`<button class="hit" data-a="hjmatch" data-job="${esc(j.job_number)}"><b class="mono">Link to job #${esc(j.job_number)}</b> · ${jobLine(j)}</button>`).join('')}</div></div>`}
+  if(!unlinked(w)||w.intake_id||S.hj.pick)return'';
+  const ah=addrHits(w),sure=ah.filter(x=>x.sure),nums=new Set(ah.map(x=>x.job_number));
+  const byNum=n=>S.recent.find(j=>String(j.job_number)===n)||{job_number:n};
+  const m=ah.map(x=>byNum(x.job_number)).concat(jobMatches(w).filter(j=>!nums.has(String(j.job_number)))).slice(0,4);
+  if(!m.length)return'';
+  const draft=w.status==='draft',line=j=>j.customer_name!==undefined?' · '+jobLine(j):'';
+  const hits=m.map(j=>draft
+    ?`<a class="hit" href="../jobs/#job=${encodeURIComponent(j.job_number)}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit;display:block"><b class="mono">Open job #${esc(j.job_number)}</b>${line(j)}</a>`
+    :`<button class="hit" data-a="hjmatch" data-job="${esc(j.job_number)}"><b class="mono">Link to job #${esc(j.job_number)}</b>${line(j)}</button>`).join('');
+  const next=draft?'If it is the same request, confirm this work order and link it to that job. If this email is a repeat, cancel it.':'Check it is the same request, then link it.';
+  return sure.length
+    ?`<div class="notice bad"><b>Already in Housecall Pro.</b> Job #${esc(sure[0].job_number)} is at this same address. ${next}<div class="hits" style="margin-top:8px">${hits}</div></div>`
+    :`<div class="notice info"><b>This may already be booked.</b> ${m.length===1?'A job':'These jobs'} in Housecall Pro ${m.length===1?'looks':'look'} like the same customer (${ah.length?'same building':'a matching name in the same area'}). ${draft?next:'Check it is the same customer before linking.'}
+    <div class="hits" style="margin-top:8px">${hits}</div></div>`}
 /* Set the stage by hand. Booked and Closed need a linked intake or job (the database enforces it), so they are only
    offered once one is linked. A job linked without an intake can be unlinked if it was the wrong one. */
 function statusBox(w){
@@ -456,6 +479,7 @@ function dWo(){
   if(w.status==='draft')return `<div class="dhead"><h2 class="mono">${esc(w.ref)}</h2><span>${esc(w.source_name)}</span>${pill('Needs review','warn')} ${zonePill(w)}<span class="grow"></span><button class="ghost small" data-a="close">Close</button></div>
   <div class="dbody">
    <div class="notice info">This arrived by email and was filled in automatically. Compare it with the original below, fix anything that is wrong or missing, then confirm it. Once confirmed it is a lead under To book.</div>
+   ${matchBox(w)}
    ${procBox(w.source_name)}
    ${basics(true)}
    <div><h3>Original</h3>
