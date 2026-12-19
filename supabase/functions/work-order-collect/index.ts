@@ -1,4 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { googleToken, googleTokenForOneMailbox, listSince, readFull } from "./gmail.ts";
 
 // Collects work-order emails from the office mailbox and saves each one as a DRAFT work order for a person to review.
 // Runs every 10 minutes from the database scheduler (see the *work_order_mail_collector migration). An admin can also
@@ -13,10 +14,20 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 //   a new work order            -> draft work order, with the PDF attached        (work_order_mail outcome "draft")
 //   one we already have         -> a note on the existing work order              ("duplicate")
 //   a follow-up or status email -> a note on the work order it names, if we have it ("update"), otherwise "ignored"
-//   could not be read 3 times   -> "error", shown on the Work orders page so someone enters it by hand
+//   could not be read 3 times   -> still saved as a draft with nothing filled in (the failsafe, see bareDraft);
+//                                  only if that fails too is it an "error", shown on the Work orders page
 // It only reads mail. It never sends, moves or deletes anything in the mailbox, and it never follows links.
 //
+// Where the mail is read from: Google Workspace (since December 2026) or, before that, Microsoft 365.
+// Google is used as soon as its two secrets and collector_config "google_mailbox" are set; until then the old
+// Microsoft connection is used, so deploying this changes nothing by itself.
+//
 // Secrets:
+//   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN   the single-account way (preferred): read-only
+//                                                  access to ONE mailbox, granted by that mailbox's owner
+//   GOOGLE_SA_EMAIL, GOOGLE_SA_PRIVATE_KEY         the other way: a company-wide service account, read-only Gmail
+// collector_config "google_mailbox": the inbox to read, a person who is a member of the service@ group (several
+//   with commas). collector_config "google_start_at": how far back the first run looks (default: when it is set up).
 //   MS_TENANT_ID, MS_CLIENT_ID, MS_CLIENT_SECRET   the Microsoft 365 app registration (read access to one mailbox)
 //   MS_MAILBOX                                     the mailbox address; several can be listed with commas
 // The list of inboxes can also be kept in collector_config "mailboxes" (commas), which wins over MS_MAILBOX. That
@@ -233,7 +244,12 @@ async function ingest(m: Mail, token: string, list: Company[]): Promise<Outcome>
     }),
   });
 
-  // Keep the original documents with the work order. A failed upload must not lose the work order itself.
+  await saveFiles(w, m);
+  return { outcome: "draft", work_order_id: String(w.id), ref: String(w.ref) };
+}
+
+// Keep the original documents with the work order. A failed upload must not lose the work order itself.
+async function saveFiles(w: Row, m: Mail) {
   for (const f of m.files.slice(0, 4)) {
     try {
       const bytes = Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0));
@@ -249,8 +265,37 @@ async function ingest(m: Mail, token: string, list: Company[]): Promise<Outcome>
       await addNote(w.id, `An attachment (${f.name.slice(0, 80)}) could not be saved. Attach it by hand from the email.`);
     }
   }
-  return { outcome: "draft", work_order_id: String(w.id), ref: String(w.ref) };
 }
+
+// The failsafe. When an email cannot be read automatically (the AI reader is down, or it failed on this email),
+// the email is still saved as a draft with nothing filled in: who sent it, the subject, the full text and the
+// attachments. A person fills in the rest from the original. Nothing is lost, with or without the reader.
+async function bareDraft(m: Mail, list: Company[], why: string): Promise<Outcome> {
+  const domain = domainOf(m.from);
+  const co = companyFor(list, "", m.subject, m.from);
+  if (co && !co.auto_import) return { outcome: "ignored", detail: `Auto-import is off for ${co.name}. Nothing was imported.` };
+  const KINDS = ["property_manager", "warranty", "oem", "other"];
+  const text = stripLinks(m.text).slice(0, 55_000);
+  const receivedOn = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(new Date(m.receivedAt));
+  const [w] = await db("work_orders", {
+    method: "POST", headers: { Prefer: "return=representation" },
+    body: JSON.stringify({
+      status: "draft", source_kind: co && KINDS.includes(co.kind) ? co.kind : "property_manager",
+      source_name: co?.name || m.fromName || domain || "Unknown sender",
+      received_via: m.files.some((f) => f.media_type === "application/pdf") ? "pdf" : "email", received_on: receivedOn,
+      contact_name: "", issue: orNull(stripLinks(m.subject), 400),
+      original_text: [m.subject ? "Subject: " + stripLinks(m.subject) : "", text].filter(Boolean).join("\n\n").slice(0, 20_000) || null,
+      notes: `${BARE_NOTE} Read the original and fill in the contact, address, appliance and problem. It may also be a follow-up or a repeat of one already here: check before confirming. (${why.slice(0, 120)})`,
+      created_by_name: WHO,
+    }),
+  });
+  await saveFiles(w, m);
+  return { outcome: "draft", detail: `${BARE_NOTE} ${why}`.slice(0, 300), work_order_id: String(w.id), ref: String(w.ref) };
+}
+const BARE_NOTE = "Not read automatically.";
+
+const READER_DOWN = /^reader (402|429)\b|Claude request failed \((401|403|429|5\d\d)\)|ANTHROPIC_API_KEY/;
+let readerDown = "";   // set when the AI reader is not answering; the run says so
 
 // Reads one email, with retries counted in work_order_mail. Returns false when the run should stop and try again later.
 async function handle(m: Mail, token: string, tally: Record<string, number>, list: Company[]): Promise<boolean> {
@@ -262,10 +307,23 @@ async function handle(m: Mail, token: string, tally: Record<string, number>, lis
     tally[o.outcome] = (tally[o.outcome] || 0) + 1;
     return true;
   } catch (e) {
-    console.error("ingest", (e as Error).message);
-    await logMail(m, { outcome: "error", detail: (e as Error).message }, attempts);
-    if (attempts >= MAX_ATTEMPTS) { tally.error = (tally.error || 0) + 1; return true; }
-    return false;
+    const msg = (e as Error).message;
+    console.error("ingest", msg);
+    // Is it the AI reader itself (out of credit, key refused, busy, its service failing)? Then say so in the run's
+    // report, so someone fixes it, and stop this run: the next emails would fail the same way.
+    if (READER_DOWN.test(msg)) readerDown = msg.replace(/^reader \d+: /, "");
+    if (attempts < MAX_ATTEMPTS) { await logMail(m, { outcome: "error", detail: msg }, attempts); return false; }
+    // Third failed try (about 30 minutes): save it without the reader, so it is not lost.
+    try {
+      const o = await bareDraft(m, list, msg);
+      await logMail(m, o, attempts);
+      tally[o.outcome] = (tally[o.outcome] || 0) + 1;
+    } catch (e2) {
+      console.error("bare draft", (e2 as Error).message);
+      await logMail(m, { outcome: "error", detail: msg }, attempts);
+      tally.error = (tally.error || 0) + 1;
+    }
+    return true;
   }
 }
 
@@ -317,6 +375,56 @@ Deno.serve(async (req: Request) => {
     return json({ test: true, tally });
   }
 
+  // ---- Google Workspace ----
+  const saEmail = Deno.env.get("GOOGLE_SA_EMAIL"), saKey = Deno.env.get("GOOGLE_SA_PRIVATE_KEY");
+  const gBoxes = (cfg.google_mailbox || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const gId = Deno.env.get("GOOGLE_CLIENT_ID"), gSecret = Deno.env.get("GOOGLE_CLIENT_SECRET"), gRefresh = Deno.env.get("GOOGLE_REFRESH_TOKEN");
+  const oneBox = !!(gId && gSecret && gRefresh);
+  if (oneBox) gBoxes.splice(1);                       // that pass opens one mailbox only
+  if ((oneBox || (saEmail && saKey)) && gBoxes.length) {
+    let read = 0, seen = 0, more = false;
+    const problems: string[] = [];
+    readerDown = "";
+    for (const box of gBoxes) {
+      if (readerDown) break;
+      try {
+        const wmKey = `watermark:google:${box}`;
+        let since = cfg[wmKey] || cfg.google_start_at || "";
+        if (!since) { since = new Date().toISOString(); await setConfig(wmKey, since); }
+        const token = oneBox ? await googleTokenForOneMailbox(gId!, gSecret!, gRefresh!) : await googleToken(saEmail!, saKey!, box);
+        const who = oneBox ? "me" : box;                // "me" is the mailbox the pass belongs to
+        const page = await listSince(token, who, since, domainOf(box));
+        if (page.more) more = true;
+        let wm = since, stopped = false;
+        for (const g of page.msgs) {
+          seen++;
+          if (g.from && known(g.from)) {
+            const prior = await db(`work_order_mail?message_id=eq.${enc(g.messageId)}&select=outcome,attempts`);
+            const done = prior.length && (prior[0].outcome !== "error" || Number(prior[0].attempts) >= MAX_ATTEMPTS);
+            if (!done) {
+              if (read >= PER_RUN) { stopped = true; more = true; break; }
+              const full = await readFull(token, who, g.id, READABLE);
+              read++;
+              const ok = await handle({ messageId: g.messageId, mailbox: box, from: g.from, fromName: g.fromName, subject: clean(full.subject || g.subject, 400),
+                text: full.text, receivedAt: full.receivedAt || g.receivedAt, files: full.files }, cfg.token, tally, list);
+              if (!ok) { stopped = true; more = true; break; }
+            }
+          }
+          if (g.receivedAt > wm) wm = g.receivedAt;
+        }
+        if (wm !== since) await setConfig(wmKey, wm);
+        void stopped;
+      } catch (e) {
+        console.error("mailbox", box, (e as Error).message);
+        problems.push(`${box}: ${(e as Error).message.slice(0, 160)}`);
+      }
+    }
+    if (readerDown) problems.push(`AI reader: ${readerDown.slice(0, 120)}. Emails are saved as drafts without it after three tries.`);
+    await setConfig("last_run", JSON.stringify({ at: new Date().toISOString(), ok: !problems.length, inboxes: gBoxes.length, problems, source: "google" }));
+    return json({ configured: true, source: "google", looked_at: seen, read, tally, more, inboxes: gBoxes.length, problems });
+  }
+
+  // ---- Microsoft 365 (the old mail, kept until Google is set up) ----
   const tenant = Deno.env.get("MS_TENANT_ID"), client = Deno.env.get("MS_CLIENT_ID"), secret = Deno.env.get("MS_CLIENT_SECRET");
   const boxes = (cfg.mailboxes || Deno.env.get("MS_MAILBOX") || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
   if (!tenant || !client || !secret || !boxes.length) return json({ configured: false, message: "The mailbox connection is not set up yet." });
@@ -325,7 +433,9 @@ Deno.serve(async (req: Request) => {
     const token = await graphToken(tenant, client, secret);
     let read = 0, seen = 0, more = false;
     const problems: string[] = [];
+    readerDown = "";
     for (const box of boxes) {
+     if (readerDown) break;
      try {
       const wmKey = `watermark:${box}`;
       const since = cfg[wmKey] || cfg.start_at || new Date().toISOString();
@@ -368,6 +478,7 @@ Deno.serve(async (req: Request) => {
       problems.push(`${box}: ${(e as Error).message.slice(0, 160)}`);
      }
     }
+    if (readerDown) problems.push(`AI reader: ${readerDown.slice(0, 120)}. Emails are saved as drafts without it after three tries.`);
     await setConfig("last_run", JSON.stringify({ at: new Date().toISOString(), ok: !problems.length, inboxes: boxes.length, problems }));
     return json({ configured: true, looked_at: seen, read, tally, more, inboxes: boxes.length, problems });
   } catch (e) {
