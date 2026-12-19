@@ -97,6 +97,8 @@ This file is public (the repository is public). Never put secrets, customer deta
   End of day, which are also their phone bar) and then "More" for the rest. Home is their Tech Home: today's
   visits, the End of day status and their parts. Each person can reorder their own menu in Settings, under My menu;
   that order is kept on the device and never changes which pages a role can open.
+- On desktop the button with three lines at the top of the menu folds it away to a slim strip of icons (each icon
+  shows its page name on hover) and brings it back. Each person's choice is kept on the device. Phones are unchanged.
 - Light or dark view is each person's choice (Settings, My account, or the button at the bottom of the menu), kept on
   the device. `shell.js` sets `<html data-theme="light|dark">` before the page draws; dark colours go under
   `[data-theme="dark"]`, never `@media (prefers-color-scheme)`, so the choice wins over the device setting.
