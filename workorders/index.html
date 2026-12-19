@@ -266,7 +266,7 @@ const jobWhen=j=>j.scheduled_start?fmtWhen(j.scheduled_start):'not scheduled';
 const jobLine=j=>[j.customer_name,j.city,String(j.description||'').slice(0,70),jobWhen(j),j.work_status?String(j.work_status).replace(/_/g,' '):''].filter(Boolean).map(esc).join(' · ');
 function stageCell(w){
   const out=[];
-  if(w.status==='draft')out.push(pill('Needs review','warn'));
+  if(w.status==='draft')out.push(/^Not read automatically\./.test(w.notes||'')?pill('Not read: fill in from the original','bad'):pill('Needs review','warn'));
   if(w.status==='new')out.push(pill('Not contacted yet','warn'));
   if(w.status==='contacting')out.push(pill('Trying to reach them','info'));
   {const b=bookedPill(w);if(b)out.push(b)}
@@ -286,7 +286,7 @@ function stageCell(w){
 /* Shown on every tab: emails the collector could not turn into work orders. Nobody should have to open one tab to find out. */
 function mailAlert(){const m=S.mail,n=m.errs.length,w=(m.waiting||[]).length;
   const li=a=>`<ul style="margin:6px 0 0 18px">${a.map(e=>`<li>${esc(e.subject||'(no subject)')} · received ${fmtWhen(e.received_at)}</li>`).join('')}</ul>`;
-  return (w?`<div class="notice bad" style="margin-bottom:10px"><b>Problem: the email reader is not working, so ${w} work order email${w===1?' is':'s are'} waiting.</b> Tell Jake. Until it is fixed, find ${w===1?'it':'them'} in the mailbox and enter ${w===1?'it':'them'} with + New work order:${li(m.waiting)}</div>`:'')
+  return (w?`<div class="notice bad" style="margin-bottom:10px"><b>Problem: the email reader is not working. Tell Jake.</b> ${w} work order email${w===1?' is':'s are'} waiting. If it is still down after about 30 minutes, ${w===1?'it lands':'they land'} under To review with nothing filled in:${li(m.waiting)}</div>`:'')
    +(n?`<div class="notice bad" style="margin-bottom:10px"><b>Problem: ${n} email${n===1?'':'s'} could not be read automatically.</b> Find ${n===1?'it':'them'} in the mailbox and enter ${n===1?'it':'them'} with + New work order:${li(m.errs)}</div>`:'')}
 function reviewBar(){const m=S.mail;
   return `<div class="row" style="margin:0 0 10px"><span class="muted">Work orders emailed by property managers are collected here automatically. Check each one against the original, then confirm it.</span><span class="grow"></span>

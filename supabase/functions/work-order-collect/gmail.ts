@@ -1,7 +1,8 @@
 // Reading a Google Workspace mailbox for the work-order collector. Read only: it lists and opens mail, and never
 // sends, moves, labels or deletes anything.
 //
-// How it signs in: a Google "service account" that the Workspace admin has allowed to act for staff mailboxes with
+// Two ways to sign in. The Hub uses the single-account way when its three secrets are set (see
+// googleTokenForOneMailbox below). The other way: a Google "service account" that the Workspace admin has allowed to act for staff mailboxes with
 // one permission only, reading Gmail (scope gmail.readonly). The collector asks Google for a short-lived pass to
 // read ONE mailbox (the one named in the settings), valid for an hour.
 //
@@ -50,6 +51,19 @@ export async function googleToken(saEmail: string, pem: string, user: string): P
   const j = await r.json().catch(() => ({}));
   // Never echo Google's reply in full: keep to its short error words.
   if (!r.ok || !j.access_token) throw new Error(`Google sign-in ${r.status}: ${String(j.error || "")} ${String(j.error_description || "").slice(0, 120)}`.trim());
+  return String(j.access_token);
+}
+
+// The single-account way: a pass that the mailbox's own owner granted once, for reading that one mailbox only.
+// If it ever leaked it could read that inbox and nothing else in the company.
+export async function googleTokenForOneMailbox(clientId: string, clientSecret: string, refreshToken: string): Promise<string> {
+  const r = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.access_token) throw new Error(`Google sign-in ${r.status}: ${String(j.error || "")} ${String(j.error_description || "").slice(0, 120)}`.trim());
+  if (j.scope && !String(j.scope).split(" ").every((x: string) => x === SCOPE)) throw new Error("Google sign-in: the permission is wider than read-only Gmail. Set it up again with read-only.");
   return String(j.access_token);
 }
 
