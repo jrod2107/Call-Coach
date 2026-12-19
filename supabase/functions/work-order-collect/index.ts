@@ -1,4 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { googleToken, listSince, readFull } from "./gmail.ts";
 
 // Collects work-order emails from the office mailbox and saves each one as a DRAFT work order for a person to review.
 // Runs every 10 minutes from the database scheduler (see the *work_order_mail_collector migration). An admin can also
@@ -16,7 +17,14 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 //   could not be read 3 times   -> "error", shown on the Work orders page so someone enters it by hand
 // It only reads mail. It never sends, moves or deletes anything in the mailbox, and it never follows links.
 //
+// Where the mail is read from: Google Workspace (since December 2026) or, before that, Microsoft 365.
+// Google is used as soon as its two secrets and collector_config "google_mailbox" are set; until then the old
+// Microsoft connection is used, so deploying this changes nothing by itself.
+//
 // Secrets:
+//   GOOGLE_SA_EMAIL, GOOGLE_SA_PRIVATE_KEY         the Google service account allowed to READ Gmail (see gmail.ts)
+// collector_config "google_mailbox": the inbox to read, a person who is a member of the service@ group (several
+//   with commas). collector_config "google_start_at": how far back the first run looks (default: when it is set up).
 //   MS_TENANT_ID, MS_CLIENT_ID, MS_CLIENT_SECRET   the Microsoft 365 app registration (read access to one mailbox)
 //   MS_MAILBOX                                     the mailbox address; several can be listed with commas
 // The list of inboxes can also be kept in collector_config "mailboxes" (commas), which wins over MS_MAILBOX. That
@@ -328,6 +336,52 @@ Deno.serve(async (req: Request) => {
     return json({ test: true, tally });
   }
 
+  // ---- Google Workspace ----
+  const saEmail = Deno.env.get("GOOGLE_SA_EMAIL"), saKey = Deno.env.get("GOOGLE_SA_PRIVATE_KEY");
+  const gBoxes = (cfg.google_mailbox || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (saEmail && saKey && gBoxes.length) {
+    let read = 0, seen = 0, more = false;
+    const problems: string[] = [];
+    readerDown = "";
+    for (const box of gBoxes) {
+      if (readerDown) break;
+      try {
+        const wmKey = `watermark:google:${box}`;
+        let since = cfg[wmKey] || cfg.google_start_at || "";
+        if (!since) { since = new Date().toISOString(); await setConfig(wmKey, since); }
+        const token = await googleToken(saEmail, saKey, box);
+        const page = await listSince(token, box, since, domainOf(box));
+        if (page.more) more = true;
+        let wm = since, stopped = false;
+        for (const g of page.msgs) {
+          seen++;
+          if (g.from && known(g.from)) {
+            const prior = await db(`work_order_mail?message_id=eq.${enc(g.messageId)}&select=outcome,attempts`);
+            const done = prior.length && (prior[0].outcome !== "error" || Number(prior[0].attempts) >= MAX_ATTEMPTS);
+            if (!done) {
+              if (read >= PER_RUN) { stopped = true; more = true; break; }
+              const full = await readFull(token, box, g.id, READABLE);
+              read++;
+              const ok = await handle({ messageId: g.messageId, mailbox: box, from: g.from, fromName: g.fromName, subject: clean(full.subject || g.subject, 400),
+                text: full.text, receivedAt: full.receivedAt || g.receivedAt, files: full.files }, cfg.token, tally, list);
+              if (!ok) { stopped = true; more = true; break; }
+            }
+          }
+          if (g.receivedAt > wm) wm = g.receivedAt;
+        }
+        if (wm !== since) await setConfig(wmKey, wm);
+        void stopped;
+      } catch (e) {
+        console.error("mailbox", box, (e as Error).message);
+        problems.push(`${box}: ${(e as Error).message.slice(0, 160)}`);
+      }
+    }
+    if (readerDown) problems.push(`AI reader: ${readerDown.slice(0, 120)}. Emails are waiting and will be read when it is back.`);
+    await setConfig("last_run", JSON.stringify({ at: new Date().toISOString(), ok: !problems.length, inboxes: gBoxes.length, problems, source: "google" }));
+    return json({ configured: true, source: "google", looked_at: seen, read, tally, more, inboxes: gBoxes.length, problems });
+  }
+
+  // ---- Microsoft 365 (the old mail, kept until Google is set up) ----
   const tenant = Deno.env.get("MS_TENANT_ID"), client = Deno.env.get("MS_CLIENT_ID"), secret = Deno.env.get("MS_CLIENT_SECRET");
   const boxes = (cfg.mailboxes || Deno.env.get("MS_MAILBOX") || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
   if (!tenant || !client || !secret || !boxes.length) return json({ configured: false, message: "The mailbox connection is not set up yet." });
