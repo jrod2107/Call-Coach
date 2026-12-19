@@ -252,6 +252,9 @@ async function ingest(m: Mail, token: string, list: Company[]): Promise<Outcome>
   return { outcome: "draft", work_order_id: String(w.id), ref: String(w.ref) };
 }
 
+const READER_DOWN = /^reader (402|429)\b|Claude request failed \((401|403|429|5\d\d)\)|ANTHROPIC_API_KEY/;
+let readerDown = "";   // set when the AI reader is not answering; the run stops and says so
+
 // Reads one email, with retries counted in work_order_mail. Returns false when the run should stop and try again later.
 async function handle(m: Mail, token: string, tally: Record<string, number>, list: Company[]): Promise<boolean> {
   const prior = await db(`work_order_mail?message_id=eq.${enc(m.messageId)}&select=attempts`);
@@ -262,8 +265,16 @@ async function handle(m: Mail, token: string, tally: Record<string, number>, lis
     tally[o.outcome] = (tally[o.outcome] || 0) + 1;
     return true;
   } catch (e) {
-    console.error("ingest", (e as Error).message);
-    await logMail(m, { outcome: "error", detail: (e as Error).message }, attempts);
+    const msg = (e as Error).message;
+    console.error("ingest", msg);
+    // The AI reader itself is down (out of credit, key refused, busy, or its service failing). That is not this
+    // email's fault, so the try is not counted: the email waits and is read once the reader is back.
+    if (READER_DOWN.test(msg)) {
+      readerDown = msg.replace(/^reader \d+: /, "");
+      await logMail(m, { outcome: "error", detail: msg }, Math.min(attempts, MAX_ATTEMPTS - 1));
+      return false;
+    }
+    await logMail(m, { outcome: "error", detail: msg }, attempts);
     if (attempts >= MAX_ATTEMPTS) { tally.error = (tally.error || 0) + 1; return true; }
     return false;
   }
@@ -325,7 +336,9 @@ Deno.serve(async (req: Request) => {
     const token = await graphToken(tenant, client, secret);
     let read = 0, seen = 0, more = false;
     const problems: string[] = [];
+    readerDown = "";
     for (const box of boxes) {
+     if (readerDown) break;
      try {
       const wmKey = `watermark:${box}`;
       const since = cfg[wmKey] || cfg.start_at || new Date().toISOString();
@@ -368,6 +381,7 @@ Deno.serve(async (req: Request) => {
       problems.push(`${box}: ${(e as Error).message.slice(0, 160)}`);
      }
     }
+    if (readerDown) problems.push(`AI reader: ${readerDown.slice(0, 120)}. Emails are waiting and will be read when it is back.`);
     await setConfig("last_run", JSON.stringify({ at: new Date().toISOString(), ok: !problems.length, inboxes: boxes.length, problems }));
     return json({ configured: true, looked_at: seen, read, tally, more, inboxes: boxes.length, problems });
   } catch (e) {

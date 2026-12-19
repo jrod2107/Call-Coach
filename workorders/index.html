@@ -163,8 +163,11 @@ async function load(){
     SB.from('work_order_events').select('work_order_id,at,kind,note').neq('kind','status').order('at',{ascending:false}).limit(1000),
     SB.from('intakes').select('id,created_at,csr,outcome,customer,units,hcp_job_id').gte('created_at',since).order('created_at',{ascending:false}).limit(200)]);
   S.loading=false;
-  const me=await SB.from('work_order_mail').select('subject,received_at').eq('outcome','error').gte('attempts',3).gte('created_at',new Date(Date.now()-7*864e5).toISOString()).order('received_at');
-  S.mail.errs=me.error?[]:(me.data||[]);
+  const me=await SB.from('work_order_mail').select('subject,received_at,attempts,detail').eq('outcome','error').gte('created_at',new Date(Date.now()-30*864e5).toISOString()).order('received_at');
+  const READER_DOWN=/^reader (402|429)\b|Claude request failed \((401|403|429|5\d\d)\)|ANTHROPIC_API_KEY/;
+  S.mail.errs=me.error?[]:(me.data||[]).filter(x=>x.attempts>=3);
+  /* Emails still waiting because the AI reader itself is not answering (for example out of credit). */
+  S.mail.waiting=me.error?[]:(me.data||[]).filter(x=>x.attempts<3&&READER_DOWN.test(x.detail||''));
   const pr=await SB.from('work_order_source_processes').select('*').order('name');
   /* Jobs from the Hub's copy of Housecall Pro, to spot work orders whose job is already booked. */
   const open=(w.data||[]).filter(x=>['new','contacting'].includes(x.status)&&!x.hcp_job_number);
@@ -267,12 +270,15 @@ function stageCell(w){
   return out.join(' ');
 }
 /* Drafts are work orders the mail collector (work-order-collect) read from the office mailbox. A person confirms each one. */
-function reviewBar(){const m=S.mail,n=m.errs.length;
+/* Shown on every tab: emails the collector could not turn into work orders. Nobody should have to open one tab to find out. */
+function mailAlert(){const m=S.mail,n=m.errs.length,w=(m.waiting||[]).length;
+  const li=a=>`<ul style="margin:6px 0 0 18px">${a.map(e=>`<li>${esc(e.subject||'(no subject)')} · received ${fmtWhen(e.received_at)}</li>`).join('')}</ul>`;
+  return (w?`<div class="notice bad" style="margin-bottom:10px"><b>Problem: the email reader is not working, so ${w} work order email${w===1?' is':'s are'} waiting.</b> Tell Jake. Until it is fixed, find ${w===1?'it':'them'} in the mailbox and enter ${w===1?'it':'them'} with + New work order:${li(m.waiting)}</div>`:'')
+   +(n?`<div class="notice bad" style="margin-bottom:10px"><b>Problem: ${n} email${n===1?'':'s'} could not be read automatically.</b> Find ${n===1?'it':'them'} in the mailbox and enter ${n===1?'it':'them'} with + New work order:${li(m.errs)}</div>`:'')}
+function reviewBar(){const m=S.mail;
   return `<div class="row" style="margin:0 0 10px"><span class="muted">Work orders emailed by property managers are collected here automatically. Check each one against the original, then confirm it.</span><span class="grow"></span>
     ${S.me.role==='admin'?`<button class="small" data-a="checkmail">${m.busy?'Checking…':'Check the mailbox now'}</button>`:''}</div>
-   ${m.msg?`<div class="notice info" style="margin-bottom:10px">${esc(m.msg)}</div>`:''}
-   ${n?`<div class="notice bad" style="margin-bottom:10px"><b>${n} email${n===1?'':'s'} could not be read automatically.</b> Find ${n===1?'it':'them'} in the mailbox and enter ${n===1?'it':'them'} with + New work order:
-    <ul style="margin:6px 0 0 18px">${m.errs.map(e=>`<li>${esc(e.subject||'(no subject)')} · received ${fmtWhen(e.received_at)}</li>`).join('')}</ul></div>`:''}`}
+   ${m.msg?`<div class="notice info" style="margin-bottom:10px">${esc(m.msg)}</div>`:''}`}
 function vMain(){
   const q=S.q.trim().toLowerCase();
   const match=w=>!q||[w.ref,w.source_name,w.source_ref,w.contact_name,w.contact_phone,w.contact_phone2,addr(w),w.appliance,w.issue,w.hcp_job_number,w.invoice_number].join(' ').toLowerCase().includes(q);
@@ -284,6 +290,7 @@ function vMain(){
    <button data-a="refresh">${S.loading?'Loading…':'Refresh'}</button></header>
   <div class="wrap">
    ${S.err?`<div class="notice bad" style="margin-bottom:10px">Could not load work orders: ${esc(S.err)}</div>`:''}
+   ${mailAlert()}
    <div class="tabs">${TABS.map(([k,l,f])=>{const n=S.rows.filter(f).length;return `<button aria-pressed="${S.tab===k}" data-a="tab" data-t="${k}">${l} <span class="n${n&&['review','tobook','approval','portal','unpaid'].includes(k)?' hot':''}">${n}</span></button>`}).join('')}</div>
    ${S.tab==='review'?reviewBar():''}${S.tab==='portal'?'<div class="row" style="margin:0 0 10px"><span class="muted">These jobs are booked or done, and the company\'s portal has not been updated yet. Update it there (schedule, status, invoice), then open the work order and tick "Their portal has been updated".</span></div>':''}
    <div class="panel">${rows.length?`<div class="scroll"><table><thead><tr><th>Number</th><th>Sent by</th><th>Who to contact</th><th>Appliance and problem</th><th>Where it stands</th></tr></thead><tbody>

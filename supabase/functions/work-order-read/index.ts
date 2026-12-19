@@ -141,6 +141,8 @@ Deno.serve(async (req: Request) => {
   if (!r.ok) {
     const t = await r.text().catch(() => "");
     console.error("anthropic", r.status, t.slice(0, 300));
+    // Out of credit is the AI account's problem, not this email's. Say so, so the collector waits instead of giving up.
+    if (/credit balance/i.test(t)) return json({ error: "The AI account is out of credit" }, 402);
     return json({ error: `Claude request failed (${r.status})` }, r.status === 429 ? 429 : 502);
   }
   const data = await r.json();
