@@ -1,5 +1,5 @@
 -- Install price list: what the office quotes for an installation, and the rules around it.
--- NOT applied yet. Needs the owner's yes (a live database change).
+-- Applied 2026-12-20 with the owner's approval. Prices and rules were typed in the same day (29 rows).
 --
 -- One row per thing that can be quoted:
 --   kind 'install' = an installation (washer hook-up, dishwasher, disposal with our unit, ...)
