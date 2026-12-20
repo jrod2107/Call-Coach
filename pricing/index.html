@@ -212,7 +212,7 @@ function dInstalls(){
     <div><h3>Farther areas</h3>${installTravel(0)==null?'<p class="muted">The travel rule is not set yet.</p>'
       :`<p class="muted" style="margin:0 0 4px">Areas with a fee up to ${money(st.install_travel_free_to)} add nothing. Farther areas add the amount below. Give the customer one price with it included.</p>
         ${far.map(x=>`<div class="row" style="padding:4px 0"><span class="grow">${esc(x.z.name)}</span><span>add ${money(x.add)}</span></div>`).join('')||'<p class="muted">No area adds anything today.</p>'}`}</div>
-    <div><h3>Custom work</h3><p class="muted" style="margin:0">There is no set price. It takes a visit to measure, and photos come first. ${st.install_custom_hourly!=null?`If the customer wants us and the owner agrees: ${money(st.install_custom_hourly)} an hour${st.install_custom_min_hours!=null?', '+hrsText(Number(st.install_custom_min_hours)*60)+' minimum':''}, only inside the $125 area.`:'The hourly rate is not set yet.'}</p></div></div>`}
+    <div><h3>Custom work</h3><p class="muted" style="margin:0">There is no set price. It takes a visit to measure, and photos come first. ${st.install_custom_hourly!=null&&st.install_custom_first_hour!=null?`If the customer wants us and the owner agrees: ${money(st.install_custom_first_hour)} minimum, which covers the first hour, then ${money(st.install_custom_hourly)} an hour. Only inside the $125 area.`:'The rate is not set yet.'}</p></div></div>`}
 /* Admin: the install list inside Prices. */
 function dInstallAdmin(){
   if(!S.installsOn)return '<div><h3>Installs</h3><p class="muted">The install price list can be edited here once it is added to the database.</p></div>';
@@ -228,7 +228,7 @@ function dInstallAdmin(){
       <select style="flex:1 1 110px" name="kind" aria-label="Install or supply"><option value="install">Install</option><option value="supply">Supply</option></select>
       <input style="flex:1 1 80px" name="price" inputmode="decimal" placeholder="Price"><button class="small" type="submit">Add</button></form>
     <p class="muted">Leave the price empty when there is no set price. Supplies are shown to the office as estimates.</p>
-    <div class="row">${f('install_travel_base','Install prices cover areas up to this fee')}${f('install_travel_free_to','No travel add-on up to this fee')}${f('install_custom_hourly','Custom work, per hour')}${f('install_custom_min_hours','Custom work, minimum hours')}</div>
+    <div class="row">${f('install_travel_base','Install prices cover areas up to this fee')}${f('install_travel_free_to','No travel add-on up to this fee')}${f('install_custom_first_hour','Custom work, first hour (the minimum)')}${f('install_custom_hourly','Custom work, each hour after')}</div>
     <p class="muted">A farther area adds its fee minus the first number.</p></div>`}
 
 /* ---------- data ---------- */
@@ -514,7 +514,7 @@ document.addEventListener('change',async e=>{const el=e.target,d=el.dataset||{};
     if(error){toast(error.message,true);renderDlg();return}
     S.settings[d.st]=val;if(d.st==='tax_rate')S.q.tax='';toast('Saved.');renderDlg();render();return}
   if(d.is){const v=numOrNull(el.value),k=d.is,empty=el.value.trim()==='';
-    if(!empty&&(v==null||(k==='install_custom_min_hours'&&(v<=0||v>12)))){toast(k==='install_custom_min_hours'?'Enter hours, like 2.':'Enter an amount, like 125.',true);renderDlg();return}
+    if(!empty&&v==null){toast('Enter an amount, like 125.',true);renderDlg();return}
     const {error}=await SB.from('pricing_settings').update({[k]:empty?null:v}).eq('id',true);
     if(error){toast(error.message,true);renderDlg();return}
     S.settings[k]=empty?null:v;toast('Saved.');renderDlg();return}

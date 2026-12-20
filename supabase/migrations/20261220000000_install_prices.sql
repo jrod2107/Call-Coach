@@ -45,10 +45,10 @@ revoke all on public.install_prices from anon;
 -- Install rules, on the one settings row. All empty until the owner sets them.
 --   install_travel_base      the area fee the install prices already cover
 --   install_travel_free_to   areas with a fee up to this add nothing; farther areas add (area fee - base)
---   install_custom_hourly    hourly rate when a customer insists on us for custom work
---   install_custom_min_hours the minimum visit for that work, in hours
+--   install_custom_first_hour  the minimum visit when a customer insists on us for custom work: the first hour
+--   install_custom_hourly      each hour after the first
 alter table public.pricing_settings
   add column install_travel_base numeric(10,2) check (install_travel_base is null or install_travel_base >= 0),
   add column install_travel_free_to numeric(10,2) check (install_travel_free_to is null or install_travel_free_to >= 0),
-  add column install_custom_hourly numeric(10,2) check (install_custom_hourly is null or install_custom_hourly >= 0),
-  add column install_custom_min_hours numeric(4,2) check (install_custom_min_hours is null or (install_custom_min_hours > 0 and install_custom_min_hours <= 12));
+  add column install_custom_first_hour numeric(10,2) check (install_custom_first_hour is null or install_custom_first_hour >= 0),
+  add column install_custom_hourly numeric(10,2) check (install_custom_hourly is null or install_custom_hourly >= 0);
