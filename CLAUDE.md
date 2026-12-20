@@ -71,6 +71,11 @@ This file is public (the repository is public). Never put secrets, customer deta
   not offered; supplies are estimates) with the travel and custom-work rules on `pricing_settings`. Everyone on Job
   pricing can read it under "Install prices"; admins edit it under Prices. The prices are typed in, never put in the
   repository. Installs farther out add the area fee minus the base fee; custom work is never priced on the phone.
+- Install referral partners: companies we may send a customer to for an install we do not take on live in
+  `referral_partners`, edited by admins in Settings. Each has a status (not vetted, on probation, approved); the
+  database refuses "approved" until the license check, insurance certificate, two customer references and a test job
+  are on record. Call intake offers only approved partners, on custom installs, and names nobody when there are none.
+  Never write a partner into a page.
 - Roles live in `profiles`: `admin`, `csr` (office), `tech`, `stock`, `pending`. Manager is `csr` with
   `manager = true`. Parts lead is `csr` with `parts_lead = true`: it can cancel a part, receive supplier invoices
   and see the intake "Other" lists, nothing else a manager can. Senior technician is `tech` with `senior = true`.

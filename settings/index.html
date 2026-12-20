@@ -94,7 +94,7 @@ const fmtWhen=iso=>iso?new Date(iso).toLocaleString('en-US',{month:'short',day:'
 const ROLES=['admin','manager','partslead','csr','senior','tech','stock','pending'];
 const ROLE_NAME={admin:'Admin',manager:'Manager',partslead:'Parts lead (office)',csr:'Office (takes calls)',senior:'Senior technician',tech:'Technician',stock:'Stock helper',pending:'Waiting for access'};
 const roleKey=u=>u&&u.role==='csr'&&u.manager?'manager':u&&u.role==='csr'&&u.parts_lead?'partslead':u&&u.role==='tech'&&u.senior?'senior':(u&&u.role);
-const S={session:null,me:null,locs:[],team:[],procs:[],procEdit:null,others:[],brands:[],col:null,mail:[],loading:false,err:'',pw:{busy:false,msg:'',ok:false},acct:{busy:false},recovery:false};
+const S={session:null,me:null,locs:[],team:[],procs:[],procEdit:null,partners:[],partnersOn:false,ptEdit:null,others:[],brands:[],col:null,mail:[],loading:false,err:'',pw:{busy:false,msg:'',ok:false},acct:{busy:false},recovery:false};
 const admin=()=>!!S.me&&S.me.role==='admin';
 const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
 const mgr=()=>!!S.me&&(S.me.role==='admin'||(S.me.role==='csr'&&!!S.me.manager));
@@ -111,17 +111,19 @@ async function load(){
   S.loading=true;render();
   const since=new Date(Date.now()-90*864e5).toISOString(),week=new Date(Date.now()-7*864e5).toISOString();
   const none=Promise.resolve({data:[]});
-  const [locs,team,procs,others,brands,col,mail]=await Promise.all([
+  const [locs,team,procs,others,brands,col,mail,partners]=await Promise.all([
     SB.from('stock_locations').select('id,name,kind,active').order('name'),
     admin()?SB.from('profiles').select('id,display_name,email,role,manager,senior,parts_lead').order('email'):none,
     office()?SB.from('work_order_source_processes').select('id,name,process,kind,other_names,senders,auto_import,regular,contact_name,contact_phone,contact_email,preapproved,updated_at,updated_by_name').order('name'):none,
     lead()?SB.from('intake_other_issues').select('appliance,brand,issue,taken_by,created_at').gte('created_at',since).order('created_at',{ascending:false}).limit(500):none,
     lead()?SB.from('intake_other_brands').select('brand,appliance,created_at').gte('created_at',since).limit(1000):none,
     admin()?SB.rpc('collector_status'):Promise.resolve({data:null}),
-    admin()?SB.from('work_order_mail').select('outcome,mailbox,created_at').gte('created_at',week).limit(1000):none]);
+    admin()?SB.from('work_order_mail').select('outcome,mailbox,created_at').gte('created_at',week).limit(1000):none,
+    admin()?SB.from('referral_partners').select('*').order('name'):none]);
   S.loading=false;
   const bad=[locs,team,procs,others,brands,col,mail].find(r=>r&&r.error);S.err=bad?bad.error.message:'';
   S.locs=locs.data||[];S.team=team.data||[];S.procs=procs.data||[];S.others=others.data||[];S.brands=brands.data||[];S.col=col.data||null;S.mail=mail.data||[];
+  S.partners=partners.data||[];S.partnersOn=!partners.error;   /* its own check: the list may not be set up yet */
   render();
 }
 
@@ -222,6 +224,43 @@ function vProcs(){
    <div class="row" style="margin-top:8px">${mgr()&&!ed?'<button data-a="procadd">+ Add a company</button>':''}
     <span class="muted">A work order is matched to a company by its name or other names. When several companies send through the same service (ServicePower, for example), put that sender only on companies with auto-import on. The approval process is shown on that company's work orders, in the intake guide, and added to the Housecall Pro job as its own note. For a regular, the call intake fills its contact into the property manager note.${admin()?'':mgr()?' Only an admin changes a company\'s type or email settings.':' A manager changes this list.'}</span></div>`;
 }
+/* Referral partners (referral_partners): companies we may send a customer to for an install we do not take on.
+   Admins only. Call intake offers only the ones marked Approved, and the database refuses Approved until the
+   vetting is on record. Nobody is built in: every partner is typed in here. */
+const PT_STATUS={not_vetted:'Not vetted',probation:'On probation',approved:'Approved'};
+const ptMissing=p=>[[p.license_checked,'license checked'],[p.insurance_received,'insurance certificate'],[String(p.reference_1||'').trim(),'first customer reference'],
+  [String(p.reference_2||'').trim(),'second customer reference'],[String(p.test_job||'').trim(),'test job']].filter(x=>!x[0]).map(x=>x[1]);
+function vPartners(){
+  if(!admin())return'';
+  if(!S.partnersOn)return `<h3>Install referral partners</h3><p class="muted">This list is not set up yet.</p>`;
+  const ed=S.ptEdit,today=new Date().toISOString().slice(0,10);
+  const row=p=>{if(ed&&ed.id===p.id)return editRow();const m=ptMissing(p),exp=p.insurance_expires&&p.insurance_expires<today;
+    return `<tr><td><b>${esc(p.name)}</b>${p.work?`<br><span class="muted">${esc(p.work)}</span>`:''}${[p.phone,p.email].filter(Boolean).length?`<br><span class="muted">${[p.phone,p.email].filter(Boolean).map(esc).join('<br>')}</span>`:''}</td>
+     <td>${p.status==='approved'?'<span class="ok">Approved</span><br><span class="muted">Call intake offers it</span>':`<b>${esc(PT_STATUS[p.status]||p.status)}</b><br><span class="muted">Not offered to customers</span>`}</td>
+     <td>${m.length?`<span class="bad">Still needed:</span> ${esc(m.join(', '))}`:'<span class="ok">Vetting complete</span>'}${exp?'<br><span class="bad">Insurance certificate expired '+esc(p.insurance_expires)+'</span>':p.insurance_expires?'<br><span class="muted">Insurance to '+esc(p.insurance_expires)+'</span>':''}${p.response_speed?`<br><span class="muted">Response: ${esc(p.response_speed)}</span>`:''}</td>
+     <td class="narrow"><button data-a="ptedit" data-id="${p.id}">Edit</button></td></tr>`};
+  const chk=(id,on,label)=>`<label class="row" style="gap:8px;align-items:flex-start;flex-wrap:nowrap"><input type="checkbox" id="${id}" ${on?'checked':''} style="width:20px;min-width:0;flex:0 0 auto;margin-top:3px"><span>${label}</span></label>`;
+  const editRow=()=>`<tr><td colspan="4"><div class="fields" style="display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">
+     <label class="fld"><span>Company name</span><input id="ptName" value="${esc(ed.name||'')}" maxlength="80"></label>
+     <label class="fld"><span>Phone</span><input id="ptPhone" value="${esc(ed.phone||'')}" maxlength="40" inputmode="tel"></label>
+     <label class="fld"><span>Email</span><input id="ptEmail" value="${esc(ed.email||'')}" maxlength="120" inputmode="email" autocapitalize="off" spellcheck="false"></label>
+     <label class="fld"><span>What they install</span><input id="ptWork" value="${esc(ed.work||'')}" maxlength="200" placeholder="e.g. vent hoods in custom cabinetry"></label>
+     <label class="fld"><span>License number or details</span><input id="ptLicense" value="${esc(ed.license||'')}" maxlength="120"></label>
+     ${chk('ptLicOk',ed.license_checked,'License checked')}
+     ${chk('ptIns',ed.insurance_received,'Insurance certificate received')}
+     <label class="fld"><span>Insurance certificate expires</span><input id="ptInsExp" type="date" value="${esc(ed.insurance_expires||'')}"></label>
+     <label class="fld"><span>Customer reference 1 (who, and what they said)</span><input id="ptRef1" value="${esc(ed.reference_1||'')}" maxlength="200"></label>
+     <label class="fld"><span>Customer reference 2 (who, and what they said)</span><input id="ptRef2" value="${esc(ed.reference_2||'')}" maxlength="200"></label>
+     <label class="fld"><span>Test job (which job, and how it went)</span><input id="ptTest" value="${esc(ed.test_job||'')}" maxlength="300"></label>
+     <label class="fld"><span>Response speed (how fast they get back to us)</span><input id="ptSpeed" value="${esc(ed.response_speed||'')}" maxlength="120"></label>
+     <label class="fld"><span>Status</span><select id="ptStatus">${Object.entries(PT_STATUS).map(([k,l])=>`<option value="${k}" ${ed.status===k?'selected':''}>${l}</option>`).join('')}</select></label>
+     <label class="fld" style="grid-column:1/-1"><span>Notes</span><textarea id="ptNotes" maxlength="600">${esc(ed.notes||'')}</textarea></label></div>
+     <div class="row" style="margin-top:10px"><button class="primary" data-a="ptsave">Save partner</button><button data-a="ptcancel">Cancel</button>${ed.id?`<button data-a="ptdel">Remove</button>`:''}</div></td></tr>`;
+  return `<h3>Install referral partners</h3><div class="panel"><table><thead><tr><th>Company</th><th>Status</th><th>Vetting</th><th></th></tr></thead><tbody>
+   ${S.partners.map(row).join('')||(!ed?'<tr><td colspan="4" class="muted">No partners yet. Until one is Approved, Call intake names no company and the owner calls the customer back.</td></tr>':'')}${ed&&!ed.id?editRow():''}</tbody></table></div>
+   <div class="row" style="margin-top:8px">${!ed?'<button data-a="ptadd">+ Add a partner</button>':''}
+    <span class="muted">For installs we do not take on, such as custom work. Call intake offers only Approved partners. A partner can be Approved only when the license is checked, the insurance certificate is in, and two customer references and a test job are written down. Big-box installer networks are not used.</span></div>`;
+}
 function vCollector(){
   if(!admin())return'';
   const c=S.col||{};let last={};try{last=JSON.parse(c.last_run||'{}')}catch(e){}
@@ -270,7 +309,7 @@ function vSettings(){
    ${S.err?`<div class="notice">Some settings could not be loaded: ${esc(S.err)}</div>`:''}
    ${vAccount()}
    ${company?`<h2 class="part">Company settings</h2><p class="muted" style="margin:4px 0 0">${admin()?'Only admins can change these, except the companies list, which managers can also edit.':mgr()?'You can edit the companies list. An admin changes the rest.':'You can see these. An admin changes them.'}</p>`:''}
-   ${vTeam()}${vProcs()}${vCollector()}${vIntakeLists()}</div>`;
+   ${vTeam()}${vProcs()}${vPartners()}${vCollector()}${vIntakeLists()}</div>`;
 }
 function vLogin(){return Auth.loginForm('City Appliance','<button type="button" data-a="forgot" style="border:0;background:none;color:var(--accent-text);padding:0;text-align:left">Forgot your password?</button>')}
 function vWaiting(){return `<div class="card"><h2>Waiting for access</h2>
@@ -326,6 +365,24 @@ const A={
     const r=await SB.from('work_order_source_processes').delete().eq('id',ed.id).select('id');
     if(r.error||!(r.data||[]).length){toast('It could not be removed'+(r.error?': '+r.error.message:'.'),true);return}
     S.procEdit=null;toast('Removed.');await load()},
+  ptadd:()=>{if(!admin())return;S.ptEdit={id:null,status:'not_vetted'};render();const n=$('ptName');if(n)n.focus()},
+  ptedit:d=>{const p=S.partners.find(x=>String(x.id)===d.id);if(!p||!admin())return;S.ptEdit=Object.assign({},p);render()},
+  ptcancel:()=>{S.ptEdit=null;render()},
+  ptsave:async()=>{const ed=S.ptEdit;if(!ed||!admin())return;const v=id=>$(id).value.trim(),name=v('ptName'),email=v('ptEmail');
+    if(name.length<2){toast('Type the company name.',true);return}
+    if(email&&!/^\S+@\S+\.\S+$/.test(email)){toast('That email address does not look right.',true);return}
+    const row={name,phone:v('ptPhone')||null,email:email||null,work:v('ptWork'),status:$('ptStatus').value,license:v('ptLicense'),license_checked:$('ptLicOk').checked,
+      insurance_received:$('ptIns').checked,insurance_expires:v('ptInsExp')||null,reference_1:v('ptRef1'),reference_2:v('ptRef2'),test_job:v('ptTest'),response_speed:v('ptSpeed'),notes:v('ptNotes'),
+      updated_by_name:S.me.display_name||S.me.email||null};
+    const m=ptMissing(row);
+    if(row.status==='approved'&&m.length){Object.assign(ed,row);toast('It cannot be Approved yet. Still needed: '+m.join(', ')+'.',true);return}
+    const r=ed.id?await SB.from('referral_partners').update(row).eq('id',ed.id).select('id'):await SB.from('referral_partners').insert(row).select('id');
+    if(r.error||!(r.data||[]).length){toast('It could not be saved'+(r.error?': '+(/duplicate/.test(r.error.message)?'that company is already listed.':/referral_partners_vetted/.test(r.error.message)?'the vetting is not complete.':r.error.message):'.'),true);return}
+    S.ptEdit=null;toast(row.status==='approved'?'Partner saved. Call intake now offers it on custom installs.':'Partner saved. It is not offered to customers until it is Approved.');await load()},
+  ptdel:async(d,el)=>{const ed=S.ptEdit;if(!ed||!ed.id||!admin())return;if(el.dataset.armed!=='1'){el.dataset.armed='1';el.textContent='Yes, remove '+ed.name;el.style.color='var(--bad)';return}
+    const r=await SB.from('referral_partners').delete().eq('id',ed.id).select('id');
+    if(r.error||!(r.data||[]).length){toast('It could not be removed'+(r.error?': '+r.error.message:'.'),true);return}
+    S.ptEdit=null;toast('Removed.');await load()},
   savesenders:async()=>{const v=$('colSenders').value;const {data,error}=await SB.rpc('collector_set_senders',{p_senders:v});
     if(error){toast(error.message,true);return}
     if(S.col)S.col.senders=data;toast('Senders saved. It applies from the next check.');render()}
