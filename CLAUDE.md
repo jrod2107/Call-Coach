@@ -67,6 +67,10 @@ This file is public (the repository is public). Never put secrets, customer deta
   customer pays nothing; outside it the home owner pays the diagnostic fee and the manufacturer pays the part and
   labor. The page works this out from the address, so "who's paying" is not asked. These calls are booked further
   out: "Best spots" leaves out the first `warrantyMinDays` days (`intake/schedule-settings.js`).
+- Install prices: the list the office may quote lives in `install_prices` (set price, custom with no set price, or
+  not offered; supplies are estimates) with the travel and custom-work rules on `pricing_settings`. Everyone on Job
+  pricing can read it under "Install prices"; admins edit it under Prices. The prices are typed in, never put in the
+  repository. Installs farther out add the area fee minus the base fee; custom work is never priced on the phone.
 - Roles live in `profiles`: `admin`, `csr` (office), `tech`, `stock`, `pending`. Manager is `csr` with
   `manager = true`. Parts lead is `csr` with `parts_lead = true`: it can cancel a part, receive supplier invoices
   and see the intake "Other" lists, nothing else a manager can. Senior technician is `tech` with `senior = true`.

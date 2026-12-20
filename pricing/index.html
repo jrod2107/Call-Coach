@@ -122,7 +122,7 @@ const store={get:k=>{try{return JSON.parse(localStorage.getItem('pricing.'+k))}c
 
 const blankPart=()=>({pn:'',desc:'',qty:'1',list:'',cost:'',sell:'',note:'',busy:false});
 const blankQuote=()=>({kind:'res',zone:'',model:'',tier:'',parts:[],tax:'',collected:'',sameDay:false,visit:'first',when:'normal',labor:true,hrs:'',mins:'',ship:''});
-const S={session:null,me:null,models:[],tiers:[],zones:[],zaddr:'',znote:'',zbusy:false,settings:null,err:'',dlg:null,armed:null,q:{...blankQuote(),...(store.get('q')||{})}};
+const S={session:null,me:null,models:[],tiers:[],zones:[],zaddr:'',znote:'',zbusy:false,settings:null,installs:[],installsOn:false,err:'',dlg:null,armed:null,q:{...blankQuote(),...(store.get('q')||{})}};
 const isCom=()=>S.q.kind==='com';
 const isAdmin=()=>!!S.me&&S.me.role==='admin';
 const allowed=()=>!!S.me&&['csr','admin','tech'].includes(S.me.role);
@@ -191,6 +191,46 @@ function totals(){
   return {com,repair,noZone:!com&&!repair&&!z,full,svc,labor,parts,sub,rate,discPct:disc,depPct:dep,collected,missing,card:col(0),cash:col(disc)};
 }
 
+/* ---------- install prices ---------- */
+/* Install prices cover a visit in the base area. Areas with a fee up to "free to" add nothing; farther
+   areas add (area fee - base). Returns null when the rule is not set yet. */
+function installTravel(fee){const st=S.settings||{},b=numOrNull(st.install_travel_base),f=numOrNull(st.install_travel_free_to);
+  if(b==null||f==null||fee==null)return null;fee=Number(fee);return fee<=f?0:r2(Math.max(0,fee-b))}
+const LANES={standard:'Set price',custom:'Custom, no set price',not_offered:'We do not do this'};
+const instPrice=x=>x.lane==='not_offered'?'We do not do this':x.lane==='custom'?'No set price. Photos first':x.price==null?'No price set yet. Ask the owner':money(x.price)+(x.unit==='each'?'':' '+x.unit);
+function dInstalls(){
+  const rows=S.installs.filter(x=>x.active),inst=rows.filter(x=>x.kind==='install'),sup=rows.filter(x=>x.kind==='supply'),st=S.settings||{};
+  const groups=[...new Set(inst.map(x=>x.appliance))];
+  const far=S.zones.map(z=>({z,add:installTravel(z.fee)})).filter(x=>x.add>0);
+  const line=x=>`<div class="row" style="align-items:flex-start;padding:6px 0;border-top:1px solid var(--line)"><div style="flex:3 1 220px"><b>${esc(x.name)}</b>${x.conditions?`<div class="muted">${esc(x.conditions)}</div>`:''}</div>
+    <div style="flex:1 1 150px;text-align:right">${esc(instPrice(x))}</div></div>`;
+  return `<div class="dhead"><h2 class="grow">Install prices</h2><button class="small" data-a="close">Done</button></div><div class="dbody">
+    ${!rows.length?'<div class="notice">No install prices are set yet.</div>':''}
+    <p class="muted" style="margin:0">Quote only what is listed with a price. Each price is for the hook up alone, with no extra supplies and no moving the unit far. Anything else: gather the details and photos, and do not give a price.</p>
+    ${groups.map(g=>`<div><h3>${esc(g)}</h3>${inst.filter(x=>x.appliance===g).map(line).join('')}</div>`).join('')}
+    ${sup.length?`<div><h3>Supplies, if the customer does not have them</h3><p class="muted" style="margin:0 0 4px">These are estimates. The technician gives the exact price on site.</p>${sup.map(line).join('')}</div>`:''}
+    <div><h3>Farther areas</h3>${installTravel(0)==null?'<p class="muted">The travel rule is not set yet.</p>'
+      :`<p class="muted" style="margin:0 0 4px">Areas with a fee up to ${money(st.install_travel_free_to)} add nothing. Farther areas add the amount below. Give the customer one price with it included.</p>
+        ${far.map(x=>`<div class="row" style="padding:4px 0"><span class="grow">${esc(x.z.name)}</span><span>add ${money(x.add)}</span></div>`).join('')||'<p class="muted">No area adds anything today.</p>'}`}</div>
+    <div><h3>Custom work</h3><p class="muted" style="margin:0">There is no set price. It takes a visit to measure, and photos come first. ${st.install_custom_hourly!=null?`If the customer wants us and the owner agrees: ${money(st.install_custom_hourly)} an hour${st.install_custom_min_hours!=null?', '+hrsText(Number(st.install_custom_min_hours)*60)+' minimum':''}, only inside the $125 area.`:'The hourly rate is not set yet.'}</p></div></div>`}
+/* Admin: the install list inside Prices. */
+function dInstallAdmin(){
+  if(!S.installsOn)return '<div><h3>Installs</h3><p class="muted">The install price list can be edited here once it is added to the database.</p></div>';
+  const st=S.settings||{},f=(k,label)=>`<label class="fld" style="flex:1 1 150px"><span>${label}</span><input data-is="${k}" value="${st[k]==null?'':esc(st[k])}" inputmode="decimal" placeholder="Not set"></label>`;
+  return `<div><h3>Installs</h3>
+    ${S.installs.map(x=>`<div class="row" style="margin-bottom:6px"><input style="flex:3 1 200px" data-i="${x.id}" data-ik="name" value="${esc(x.name)}" aria-label="Install name">
+      <input style="flex:1 1 80px" data-i="${x.id}" data-ik="price" value="${x.price==null?'':esc(x.price)}" inputmode="decimal" placeholder="No price" aria-label="Price for ${esc(x.name)}"${x.lane==='standard'?'':' disabled'}>
+      <select style="flex:1 1 150px" data-i="${x.id}" data-ik="lane" aria-label="How ${esc(x.name)} is handled">${Object.keys(LANES).map(k=>`<option value="${k}"${x.lane===k?' selected':''}>${LANES[k]}</option>`).join('')}</select>
+      <input style="flex:4 1 240px" data-i="${x.id}" data-ik="conditions" value="${esc(x.conditions)}" maxlength="400" placeholder="What this price assumes" aria-label="Notes for ${esc(x.name)}">
+      <button class="small" data-a="delinst" data-id="${x.id}">${S.armed===x.id?'Tap again to delete':'Delete'}</button></div>`).join('')||'<div class="muted" style="margin-bottom:6px">None yet.</div>'}
+    <form class="row" data-newinst="1"><input style="flex:1 1 130px" name="appliance" placeholder="Appliance, for example Dishwasher" required maxlength="60">
+      <input style="flex:2 1 180px" name="name" placeholder="What is installed" required maxlength="120">
+      <select style="flex:1 1 110px" name="kind" aria-label="Install or supply"><option value="install">Install</option><option value="supply">Supply</option></select>
+      <input style="flex:1 1 80px" name="price" inputmode="decimal" placeholder="Price"><button class="small" type="submit">Add</button></form>
+    <p class="muted">Leave the price empty when there is no set price. Supplies are shown to the office as estimates.</p>
+    <div class="row">${f('install_travel_base','Install prices cover areas up to this fee')}${f('install_travel_free_to','No travel add-on up to this fee')}${f('install_custom_hourly','Custom work, per hour')}${f('install_custom_min_hours','Custom work, minimum hours')}</div>
+    <p class="muted">A farther area adds its fee minus the first number.</p></div>`}
+
 /* ---------- data ---------- */
 async function whoami(){
   S.me=await Auth.profile(S.session);
@@ -204,6 +244,9 @@ async function loadBase(){
   if(!S.models.some(x=>x.id===S.q.model))S.q.model=(S.models.find(x=>x.is_default)||S.models[0]||{}).id||'';
   if(!curTier())S.q.tier='';
   render();
+  /* The install price list is its own table. Until it is added to the database the page works without it. */
+  const i=await SB.from('install_prices').select('*').order('sort');
+  S.installsOn=!i.error;S.installs=i.error?[]:(i.data||[]);render();
 }
 /* ---------- service zones ---------- */
 /* Is the point inside the outline? Outlines are lists of [longitude, latitude]. */
@@ -352,7 +395,7 @@ function vCommercial(){
 
 function vMain(){
   return `<div class="top"><h1 class="grow">Job pricing</h1>
-      ${isAdmin()?'<button data-a="prices">Prices</button>':''}</div>
+      ${S.installsOn?'<button data-a="installs">Install prices</button>':''}${isAdmin()?'<button data-a="prices">Prices</button>':''}</div>
   <div class="wrap">
     ${S.err?`<div class="notice bad">Could not load prices: ${esc(S.err)}</div>`:''}
     <div class="panel pad"><h3>Customer type</h3>
@@ -389,6 +432,7 @@ function dPrices(){
       <div class="row" style="margin-top:8px">${f('com_hourly','Labor per hour',R.hourly)}${f('com_after_hours_mult','After-hours labor times',R.mult)}${f('com_min_minutes','Labor minimum (minutes)',R.min)}${f('com_step_minutes','Then round up to (minutes)',R.step)}</div>
       <div class="row" style="margin-top:8px">${f('com_ship_handling','Shipping handling %',r2(R.handling*100))}</div>`})()}
       <p class="muted"${'com_call' in st?'':' hidden'}>After-hours labor is the hourly rate times this number (1.5 means ${money(comRates().afterHourly)} an hour).</p></div>
+    ${dInstallAdmin()}
     <p class="muted">Part markups are set in Part lookup, under Pricing models.</p></div>`}
 
 function summaryText(){
@@ -437,6 +481,11 @@ const A={
   reset:()=>{S.armed=null;const model=S.q.model,kind=S.q.kind;S.q=blankQuote();S.q.model=model;S.q.kind=kind;S.zaddr='';S.znote='';saveDraft();render();window.scrollTo(0,0)},
   copy:async()=>{const txt=summaryText();try{await navigator.clipboard.writeText(txt);toast('Summary copied. Paste it into the job notes.')}catch(e){window.prompt('Copy this summary:',txt)}},
   prices:()=>{S.dlg='prices';renderDlg()},
+  installs:()=>{S.dlg='installs';renderDlg()},
+  delinst:async d=>{const x=S.installs.find(i=>i.id===d.id);if(!x)return;
+    if(S.armed!==d.id){S.armed=d.id;renderDlg();setTimeout(()=>{if(S.armed===d.id){S.armed=null;renderDlg()}},5000);return}
+    S.armed=null;const {error}=await SB.from('install_prices').delete().eq('id',d.id);
+    if(error){toast(error.message,true);return}S.installs=S.installs.filter(i=>i.id!==d.id);toast(x.name+' deleted.');renderDlg()},
   close:()=>{S.dlg=null;$('dlg').close()},
   deltier:async d=>{
     if(S.armed!==d.id){S.armed=d.id;renderDlg();setTimeout(()=>{if(S.armed===d.id){S.armed=null;renderDlg()}},5000);return}
@@ -464,6 +513,19 @@ document.addEventListener('change',async e=>{const el=e.target,d=el.dataset||{};
     const {error}=await SB.from('pricing_settings').update({[d.st]:val}).eq('id',true);
     if(error){toast(error.message,true);renderDlg();return}
     S.settings[d.st]=val;if(d.st==='tax_rate')S.q.tax='';toast('Saved.');renderDlg();render();return}
+  if(d.is){const v=numOrNull(el.value),k=d.is,empty=el.value.trim()==='';
+    if(!empty&&(v==null||(k==='install_custom_min_hours'&&(v<=0||v>12)))){toast(k==='install_custom_min_hours'?'Enter hours, like 2.':'Enter an amount, like 125.',true);renderDlg();return}
+    const {error}=await SB.from('pricing_settings').update({[k]:empty?null:v}).eq('id',true);
+    if(error){toast(error.message,true);renderDlg();return}
+    S.settings[k]=empty?null:v;toast('Saved.');renderDlg();return}
+  if(d.i){const x=S.installs.find(i=>i.id===d.i);if(!x)return;const k=d.ik;let val=el.value.trim(),up;
+    if(k==='price'){const n=numOrNull(val);if(val!==''&&n==null){toast('Enter a price, like 150, or leave it empty.',true);renderDlg();return}up={price:val===''?null:n}}
+    else if(k==='lane')up=val==='standard'?{lane:val}:{lane:val,price:null};   /* only a set-price row keeps a price */
+    else if(k==='name'){if(!val){toast('It needs a name.',true);renderDlg();return}up={name:val}}
+    else up={conditions:val};
+    const {error}=await SB.from('install_prices').update(up).eq('id',x.id);
+    if(error){toast(error.message,true);renderDlg();return}
+    Object.assign(x,up);toast('Saved.');renderDlg();return}
   if(d.cs){const v=numOrNull(el.value),k=d.cs,whole=/minutes/.test(k);
     const pctK=k==='com_ship_handling';
     const bad=v==null||(pctK&&v>100)||(k==='com_after_hours_mult'&&(v<1||v>5))||(whole&&(!Number.isInteger(v)||v>480||(k==='com_step_minutes'&&(v<1||v>120))));
@@ -493,6 +555,14 @@ document.addEventListener('submit',async e=>{
     const {data,error}=await SB.from('labor_tiers').insert({model_id:f.dataset.newtier,name,price,sort}).select().single();
     if(error){toast(/duplicate/.test(error.message)?'That class already has a level with this name.':error.message,true);return}
     S.tiers.push(data);toast('Labor level added.');renderDlg();render();return}
+  if(f.dataset&&f.dataset.newinst){e.preventDefault();
+    const appliance=f.elements.appliance.value.trim(),name=f.elements.name.value.trim(),pv=f.elements.price.value.trim(),price=numOrNull(pv);
+    if(!appliance||!name||(pv!==''&&price==null)){toast('Enter the appliance and a name. The price can be empty.',true);return}
+    const code=(name.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'').slice(0,30)||'item')+'_'+Date.now().toString(36).slice(-5);
+    const sort=S.installs.reduce((m,x)=>Math.max(m,x.sort||0),0)+10;
+    const {data,error}=await SB.from('install_prices').insert({code,appliance,name,kind:f.elements.kind.value,price:pv===''?null:price,sort}).select().single();
+    if(error){toast(error.message,true);return}
+    S.installs.push(data);toast('Added.');renderDlg();return}
   if(f.id!=='login')return;e.preventDefault();
   const msg=$('lgMsg');msg.textContent='Signing in…';
   const {data,error}=await Auth.signIn($('lgEmail').value,$('lgPass').value);
@@ -500,7 +570,7 @@ document.addEventListener('submit',async e=>{
   S.session=data.session;await whoami();render();if(allowed())loadBase()});
 $('dlg').addEventListener('close',()=>{S.dlg=null});
 
-function renderDlg(){const d=$('dlg');if(S.dlg==='prices'){d.innerHTML=dPrices();if(!d.open)d.showModal()}}
+function renderDlg(){const d=$('dlg');if(S.dlg==='prices'||S.dlg==='installs'){d.innerHTML=S.dlg==='prices'?dPrices():dInstalls();if(!d.open)d.showModal()}}
 function render(){
   if(window.AppShell)AppShell.set(S.session?S.me:null);   /* the shared menu shows what this role can open */
   const a=document.activeElement,fk=a&&a.dataset&&a.dataset.k,pos=a&&a.selectionStart;
