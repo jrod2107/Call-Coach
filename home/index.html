@@ -81,7 +81,7 @@ const DEMO=['localhost','127.0.0.1'].includes(location.hostname)&&/[?&]demo=1/.t
 const SB=DEMO?null:Auth.client();
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const today=()=>new Date().toLocaleDateString('en-CA');
+const today=()=>new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'});
 const daysUntil=iso=>Math.round((new Date(iso+'T12:00:00')-new Date(today()+'T12:00:00'))/864e5);
 /* Manager is an Office (csr) account with profiles.manager set, so it is offered here as its own choice. */
 const ROLES=['admin','manager','partslead','csr','senior','tech','stock','pending'];
@@ -245,7 +245,7 @@ function vAttention(){
 /* Team and access, the intake "Other" lists and the rest of the company settings live on the Settings page. */
 function vHome(){
   const first=(S.me.display_name||'').split(' ')[0];
-  return `<header class="top"><h1>${first?'Hi, '+esc(first):'Home'}</h1><span class="muted">${new Date().toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'})}</span><span class="grow"></span>
+  return `<header class="top"><h1>${first?'Hi, '+esc(first):'Home'}</h1><span class="muted">${new Date().toLocaleDateString('en-US',{timeZone:TZ,weekday:'long',month:'long',day:'numeric'})}</span><span class="grow"></span>
     <button data-a="refresh">${S.loading?'Loading…':'Refresh'}</button></header>
   <div class="wrap">
    ${S.err?`<div class="notice">Some numbers could not be loaded: ${esc(S.err)}</div>`:''}

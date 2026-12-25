@@ -89,7 +89,7 @@ const $=id=>document.getElementById(id);
 let RECOVERY_SEEN=false;
 if(SB)SB.auth.onAuthStateChange(ev=>{if(ev==='PASSWORD_RECOVERY'){RECOVERY_SEEN=true;if(typeof S!=='undefined'){S.recovery=true;if(S.me)render()}}});
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const fmtWhen=iso=>iso?new Date(iso).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'';
+const fmtWhen=iso=>iso?new Date(iso).toLocaleString('en-US',{timeZone:'America/Chicago',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'';
 /* Manager is an Office (csr) account with profiles.manager set; Parts lead is an Office account with profiles.parts_lead; Senior technician is a tech with profiles.senior. */
 const ROLES=['admin','manager','partslead','csr','senior','tech','stock','pending'];
 const ROLE_NAME={admin:'Admin',manager:'Manager',partslead:'Parts lead (office)',csr:'Office (takes calls)',senior:'Senior technician',tech:'Technician',stock:'Stock helper',pending:'Waiting for access'};

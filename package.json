@@ -1,0 +1,15 @@
+{
+  "name": "city-appliance-hub",
+  "private": true,
+  "description": "Only for the checks. The site itself has no build step and nothing to install.",
+  "type": "commonjs",
+  "scripts": {
+    "check": "node ops/checks/static.mjs && node ops/checks/rules.test.mjs",
+    "test": "node ops/checks/all.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "pg": "8.23.1",
+    "playwright": "1.63.0"
+  }
+}

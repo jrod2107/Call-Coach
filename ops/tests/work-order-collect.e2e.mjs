@@ -4,7 +4,7 @@ const b=s=>Buffer.from(s).toString('base64url');const H=o=>Object.entries(o).map
 const T={cfg:{token:'tok',senders:'rentvine.com',google_mailbox:'hub@mycityappliance.com',google_start_at:'2026-12-08T00:00:00Z'},mail:[],wo:[],events:[],files:[]};
 let readerMode='credit';const gmailCalls=[];let pass=0,fail=0;const ok=(n,c)=>{c?pass++:(fail++,console.log('FAIL',n))};
 const M={m1:{internalDate:String(Date.parse('2026-12-18T15:00:00Z')),payload:{mimeType:'multipart/mixed',headers:H({From:"'Rentvine' via Service <service@mycityappliance.com>",'X-Original-From':'Rentvine <no-reply@mail.rentvine.com>',Subject:'Work Order 555 - Dryer',"Message-ID":'<m1@rv>'}),parts:[{mimeType:'text/plain',body:{data:b('Tenant Pat Sample, 100 Test St, Kyle 78640. Dryer not heating.')}},{mimeType:'application/pdf',filename:'wo.pdf',body:{attachmentId:'A1',size:100}}]}},
- m2:{internalDate:String(Date.parse('2026-12-18T16:00:00Z')),payload:{headers:H({From:'Someone <x@gmail.com>',Subject:'hello','Message-ID':'<m2@x>'})}}};
+ m2:{internalDate:String(Date.parse('2026-12-18T16:00:00Z')),payload:{headers:H({From:'Someone <x@example.com>',Subject:'hello','Message-ID':'<m2@x>'})}}};
 const J=(j,status=200)=>({ok:status<300,status,json:async()=>j,text:async()=>JSON.stringify(j)});
 globalThis.fetch=async(url,init={})=>{const u=new URL(url),m=(init.method||'GET');const body=init.body&&typeof init.body==='string'&&init.body.startsWith('{')?JSON.parse(init.body):null;
  if(u.host==='oauth2.googleapis.com')return J({access_token:'at',scope:'https://www.googleapis.com/auth/gmail.readonly'});
@@ -27,7 +27,7 @@ r=await run();ok('run 2: try 2, still waiting',T.mail[0].attempts===2&&T.wo.leng
 r=await run();const w=T.wo[0];
 ok('run 3: failsafe draft saved',T.wo.length===1&&w.status==='draft'&&w.source_name==='Rentvine'&&/^Not read automatically\./.test(w.notes)&&/Dryer not heating/.test(w.original_text)&&w.issue==='Work Order 555 - Dryer');
 ok('run 3: mail marked draft, PDF kept, sender seen through the group',T.mail[0].outcome==='draft'&&T.mail[0].sender==='no-reply@mail.rentvine.com'&&T.files.length===1);
-ok('unknown sender (gmail.com) never opened',!gmailCalls.some(c=>/m2$/.test(c)&&false)&&T.mail.every(x=>x.message_id!=='<m2@x>'));
+ok('unknown sender (example.com) never opened',!gmailCalls.some(c=>/m2$/.test(c)&&false)&&T.mail.every(x=>x.message_id!=='<m2@x>'));
 ok('mark moved on after saving',!!T.cfg['watermark:google:hub@mycityappliance.com']);
 ok('gmail was only ever read (GET), as "me"',gmailCalls.every(c=>c.startsWith('GET /gmail/v1/users/me/')));
 r=await run();ok('run 4: nothing saved twice',T.wo.length===1);

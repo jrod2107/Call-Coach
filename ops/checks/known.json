@@ -1,0 +1,18 @@
+{
+ "shared-frame": {
+  "settings/index.html": 1
+ },
+ "dark-view": {
+  "index.html": 1,
+  "printer-test/index.html": 1
+ },
+ "visible-label": {
+  "jobs/index.html": 3,
+  "labels.js": 1,
+  "parts/index.html": 8,
+  "pricing/index.html": 14,
+  "shell.js": 1,
+  "stock/index.html": 9,
+  "workorders/index.html": 4
+ }
+}

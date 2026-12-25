@@ -1,2 +1,5 @@
 ops/tests/gmail.cjs
 ops/tests/collect.mjs
+node_modules/
+.claude/
+ops/agent-evals/out/

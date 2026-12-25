@@ -10,7 +10,7 @@ ok('group rewrite x-original-from',r.address==='wo@3zmanagement.com'&&r.name==='
 r=g.realSender(H({From:"'Buildium' via Service <service@mycityappliance.com>",'Reply-To':'notify@managebuilding.com'}),'mycityappliance.com');
 ok('group rewrite reply-to',r.address==='notify@managebuilding.com'&&r.name==='Buildium');
 ok('reply-to ignored when From is outside',g.realSender(H({From:'a@equips.com','Reply-To':'spoof@rentvine.com'}),'mycityappliance.com').address==='a@equips.com');
-ok('own staff stays own',g.realSender(H({From:'Jeno <jeno@mycityappliance.com>'}),'mycityappliance.com').address==='jeno@mycityappliance.com');
+ok('own staff stays own',g.realSender(H({From:'Office <office@mycityappliance.com>'}),'mycityappliance.com').address==='office@mycityappliance.com');
 // unpack
 const payload={mimeType:'multipart/mixed',headers:H({Subject:'WO 1'}),parts:[{mimeType:'multipart/alternative',parts:[{mimeType:'text/plain',body:{data:b('Dryer not heating at 100 Test St')}},{mimeType:'text/html',body:{data:b('<p>ignored</p>')}}]},
  {mimeType:'application/pdf',filename:'wo.pdf',body:{attachmentId:'A1',size:5000}},{mimeType:'image/png',filename:'logo.png',headers:H({'Content-Disposition':'inline; filename=logo.png'}),body:{attachmentId:'A2',size:10}},{mimeType:'application/zip',filename:'x.zip',body:{attachmentId:'A3',size:10}}]};
@@ -33,10 +33,10 @@ const calls=[];global.fetch=async(url,init)=>{calls.push(String(url));const u=ne
  else if(u.searchParams.get('format')==='full')j={internalDate:'1765990000000',payload};
  else j=box[u.pathname.split('/').pop()];
  return {ok:true,status:200,json:async()=>j}};
-const L=await g.listSince('tok','jrod@mycityappliance.com','2026-12-15T20:04:38Z','mycityappliance.com');
+const L=await g.listSince('tok','hub@mycityappliance.com','2026-12-15T20:04:38Z','mycityappliance.com');
 ok('two pages walked, oldest first',L.msgs.length===2&&L.msgs[0].subject==='First'&&L.msgs[0].from==='b@mail.rentvine.com'&&L.msgs[0].messageId==='<1@x>');
 ok('query is after: epoch, skips sent',decodeURIComponent(calls[0]).includes('after:'+Math.floor(Date.parse('2026-12-15T20:04:38Z')/1000)+' -in:sent'));
-const F=await g.readFull('tok','jrod@mycityappliance.com','m2',['application/pdf','image/png']);
+const F=await g.readFull('tok','hub@mycityappliance.com','m2',['application/pdf','image/png']);
 ok('full read: text + 1 pdf in standard base64',F.text.startsWith('Dryer')&&F.files.length===1&&F.files[0].data==='ab+/'&&F.subject==='WO 1');
 ok('only GET requests to Gmail',calls.every(c=>c.startsWith('https://gmail.googleapis.com/gmail/v1/users/')));
 console.log(fail?`FAILED ${fail}`:`${pass} of ${pass} checks pass`)})();
