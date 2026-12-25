@@ -1,5 +1,5 @@
 -- Referral partners: other companies we may send a customer to for an install we do not take on
--- (custom work, for example). NOT applied yet: it needs the owner's approval first.
+-- (custom work, for example). Applied 2026-12-25 with the owner's approval.
 --
 -- Nobody is hard-coded. An admin adds a company in Settings and takes it through vetting:
 --   status 'not_vetted' -> 'probation' -> 'approved'
