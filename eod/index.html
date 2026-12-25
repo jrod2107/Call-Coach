@@ -106,14 +106,17 @@ const WORK={'needs scheduling':'Needs scheduling',scheduled:'Scheduled','in prog
 const workWord=s=>WORK[s]||s||'Unknown';
 const needsOffice=e=>!!String(e.close_out||'').trim()||(e.outcome!=='covered'&&(e.paid==='no'||['needs_part','return_visit','quote_given','no_one_home'].includes(e.outcome)));
 
-const PART_OPEN=['need_to_order','ordered','backordered','shipped','received'];
-const PART_WORD={need_to_order:'Need to order',ordered:'Ordered',backordered:'Backordered',shipped:'Shipped',received:'Received'};
+const PART_OPEN=['need_to_order','ordered','backordered','shipped','ready_for_pickup','received'];
+const PART_WORD={need_to_order:'Need to order',ordered:'Ordered',backordered:'Backordered',shipped:'Shipped',ready_for_pickup:'Ready for pickup',received:'Received'};
 const S={session:null,me:null,aal:null,tab:'mine',date:todayCT(),jobs:[],rep:null,ent:{},parts:[],notes:{},showOffice:{},warnParts:false,co:{},iAmLead:false,upd:{},updOpen:{},
   sum:{jobs:[],reps:[],ents:[]},loading:false,err:'',busy:false,result:null};
 const allowed=()=>!!S.me&&['csr','admin','tech'].includes(S.me.role);
 const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
 const canReport=()=>!!S.me&&!!S.me.hcp_employee_id;
 const locked=()=>!!S.rep&&S.rep.status==='sent';
+/* On a sent report: the notes that are not in Housecall Pro yet. A job covered by someone else needs none. */
+const notIn=()=>Object.values(S.ent).filter(e=>!['sent','not_needed'].includes(e.hcp_note_status)&&!(e.outcome==='covered'&&e.hcp_note_status==='not_sent'));
+
 
 let toastTimer;
 function toast(msg,bad){const t=$('toast');t.textContent=msg;t.className=bad?'bad':'';t.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>{t.hidden=true},bad?7000:3500)}
@@ -164,21 +167,25 @@ async function sendUpdate(jobId,retryId){
     if(!d.outcome){toast('Pick what happened now.',true);return}
     if(!d.note){toast('Say what changed, so the office knows.',true);return}
   }
-  d.busy=true;keepRender();
+  if(S.updBusy)return;S.updBusy=true;d.busy=true;keepRender();
   try{
     let res;
     if(DEMO){await new Promise(r=>setTimeout(r,400));res={ok:true};
       (S.upd[jobId]=S.upd[jobId]||[]).push({id:'u'+Date.now(),job_id:jobId,outcome:d.outcome,paid:d.paid,note:d.note,close_out:d.close_out,created_at:new Date().toISOString(),hcp_note_status:'sent',watch_status:'posted'});
       Object.assign(e,{outcome:d.outcome,paid:d.paid,close_out:d.close_out})}
     else{
-      const body=retryId?{update_id:retryId}:{entry_id:e.id,outcome:d.outcome,paid:d.paid,note:d.note,close_out:d.close_out};
+      const what={entry_id:e.id,outcome:d.outcome,paid:d.paid,note:d.note,close_out:d.close_out},same=JSON.stringify(what);
+      /* The same update pressed again, also after a lost answer, carries the same key, so it is saved once. */
+      if(!retryId&&d.same!==same){d.same=same;d.key=crypto.randomUUID()}
+      const body=retryId?{update_id:retryId}:{update_key:d.key,...what};
       const {data,error}=await SB.functions.invoke('eod-update',{body});
       if(error){let m=error.message;try{m=(await error.context.json()).error||m}catch(_){}throw new Error(m)}
       res=data;const y=window.scrollY;await loadMine();window.scrollTo(0,y);
     }
-    delete S.updOpen[jobId];
+    if(!retryId)delete S.updOpen[jobId];
     toast(res&&res.ok?'Update sent to Housecall Pro and Customer Watch.':'Update saved, but part of it did not go through. See the job.',!(res&&res.ok));
-  }catch(x){d.busy=false;toast('Not sent: '+(x.message||x),true)}
+  }catch(x){toast('Not sent: '+(x.message||x),true)}
+  d.busy=false;S.updBusy=false;
   keepRender();
 }
 /* Who you can mark a shared job "Covered by". On a job with a lead tech, the lead writes the report and the others
@@ -201,30 +208,45 @@ async function loadSummary(){
 }
 
 /* ---------- saving (as you go) ---------- */
-async function ensureReport(){
-  if(S.rep)return S.rep;
-  if(DEMO){S.rep={id:'demo-r',status:'draft',work_date:S.date,day_note:''};return S.rep}
-  const {data,error}=await SB.from('eod_reports').insert({work_date:S.date,user_name:S.me.display_name||S.me.email}).select().single();
-  if(error)throw error;S.rep=data;return data;
+/* One report per day, also when two jobs are filled in before it exists. */
+let making=null;
+function ensureReport(){
+  if(S.rep)return Promise.resolve(S.rep);
+  if(DEMO){S.rep={id:'demo-r',status:'draft',work_date:S.date,day_note:''};return Promise.resolve(S.rep)}
+  const date=S.date;if(making&&making.date===date)return making.p;
+  const p=(async()=>{const {data,error}=await SB.from('eod_reports').insert({work_date:date,user_name:S.me.display_name||S.me.email}).select().single();
+    if(error)throw error;if(S.date===date)S.rep=data;return data})();
+  making={date,p};const free=()=>{if(making&&making.p===p)making=null};p.then(free,free);return p;
 }
-async function saveEntry(jobId,patch){
-  if(locked())return;
+/* Saves of the same thing go one after the other, and each one saves what is on the screen by then. */
+const saves={};
+function inTurn(key,job){const p=(saves[key]||Promise.resolve()).then(job);saves[key]=p;return p}
+/* Returns true once it is saved. */
+function saveEntry(jobId,patch){
+  if(locked())return Promise.resolve(true);
   const cur=S.ent[jobId]||{job_id:jobId,outcome:null,paid:'not_due',note:'',close_out:''};
   Object.assign(cur,patch);if(cur.outcome!=='covered')cur.covered_by=null;S.ent[jobId]=cur;
-  if(!cur.outcome){return}                       /* nothing is saved until "what happened" is picked */
-  try{
-    const rep=await ensureReport();
-    if(DEMO){cur.id=cur.id||'demo-'+jobId;return}
-    const row={outcome:cur.outcome,paid:cur.paid,note:cur.note||'',close_out:cur.close_out||'',covered_by:cur.covered_by||null};
-    if(cur.id){const {error}=await SB.from('eod_job_entries').update(row).eq('id',cur.id);if(error)throw error}
-    else{const {data,error}=await SB.from('eod_job_entries').insert({report_id:rep.id,job_id:jobId,...row}).select().single();if(error)throw error;Object.assign(cur,data)}
-  }catch(e){toast('Not saved: '+(e.message||e),true)}
+  if(!cur.outcome)return Promise.resolve(true);    /* nothing is saved until "what happened" is picked */
+  const report=ensureReport();report.catch(()=>{});
+  return inTurn(jobId+'|'+S.date,async()=>{
+    try{
+      const rep=await report;
+      if(DEMO){cur.id=cur.id||'demo-'+jobId;return true}
+      const row={outcome:cur.outcome,paid:cur.paid,note:cur.note||'',close_out:cur.close_out||'',covered_by:cur.covered_by||null};
+      if(cur.id){const {error}=await SB.from('eod_job_entries').update(row).eq('id',cur.id);if(error)throw error}
+      else{const {data,error}=await SB.from('eod_job_entries').insert({report_id:rep.id,job_id:jobId,...row}).select('id,report_id,hcp_note_status').single();if(error)throw error;Object.assign(cur,data)}
+      return true;
+    }catch(e){toast('Not saved: '+(e.message||e),true);return false}
+  });
 }
-async function saveDayNote(v){
-  if(locked())return;
-  try{const rep=await ensureReport();rep.day_note=v;if(DEMO)return;
-    const {error}=await SB.from('eod_reports').update({day_note:v}).eq('id',rep.id);if(error)throw error}
-  catch(e){toast('Not saved: '+(e.message||e),true)}
+function saveDayNote(v){
+  if(locked())return Promise.resolve(true);
+  const report=ensureReport();report.catch(()=>{});
+  return inTurn('day|'+S.date,async()=>{
+    try{const rep=await report;rep.day_note=v;if(DEMO)return true;
+      const {error}=await SB.from('eod_reports').update({day_note:v}).eq('id',rep.id);if(error)throw error;return true}
+    catch(e){toast('Not saved: '+(e.message||e),true);return false}
+  });
 }
 const partsOf=j=>S.parts.filter(p=>String(p.job_number)===String(j.job_number)&&PART_OPEN.includes(p.status));
 /* Jobs marked "Needs a part" that have nothing open on the Parts desk yet. */
@@ -257,17 +279,23 @@ async function addPart(jobId){
 }
 function keepRender(){const y=window.scrollY;render();window.scrollTo(0,y)}
 async function send(force){
-  const missing=S.jobs.filter(j=>!(S.ent[j.id]&&S.ent[j.id].outcome));
+  if(S.busy)return;
+  const again=locked();      /* a sent report: only what did not go out is sent, so the checks below are done with */
+  const missing=again?[]:S.jobs.filter(j=>!(S.ent[j.id]&&S.ent[j.id].outcome));
   if(missing.length){toast(`Pick what happened on every job first. ${missing.length} still to do.`,true);
     const el=document.querySelector(`[data-job="${missing[0].id}"]`);if(el)el.scrollIntoView({behavior:'smooth',block:'center'});return}
-  if(!force&&partsMissing().length){S.warnParts=true;render();const w=document.getElementById('partWarn');if(w)w.scrollIntoView({block:'center'});return}
+  if(!force&&!again&&partsMissing().length){S.warnParts=true;render();const w=document.getElementById('partWarn');if(w)w.scrollIntoView({block:'center'});return}
   S.warnParts=false;S.busy=true;render();
   try{
     if(DEMO){await new Promise(r=>setTimeout(r,500));S.rep.status='sent';S.rep.sent_at=new Date().toISOString();
       for(const k in S.ent)S.ent[k].hcp_note_status='sent';S.result={ok:true,watch:'posted'}}
     else{
       /* Save any typing still in the boxes before sending. */
-      for(const el of document.querySelectorAll('textarea[data-f]')){const j=el.closest('[data-job]');if(j)await saveEntry(j.dataset.job,{[el.dataset.f]:el.value})}
+      if(!again){
+        const boxes={};for(const el of document.querySelectorAll('textarea[data-f]')){const j=el.closest('[data-job]');if(j)(boxes[j.dataset.job]=boxes[j.dataset.job]||{})[el.dataset.f]=el.value}
+        const done=await Promise.all([...S.jobs.map(j=>saveEntry(j.id,boxes[j.id]||{})),...Object.values(saves)]);
+        if(done.includes(false))throw new Error('one of your answers did not save. Check your connection and press Send report again.');
+      }
       const {data,error}=await SB.functions.invoke('eod-send',{body:{report_id:S.rep.id}});
       if(error){let m=error.message;try{m=(await error.context.json()).error||m}catch(_){}throw new Error(m)}
       S.result=data;await loadMine();
@@ -290,7 +318,7 @@ function vEntry(j){
   const e=S.ent[j.id]||{},ro=locked(),nt=S.notes[j.id];
   const offOpen=S.showOffice[j.id]||!!String(e.close_out||'').trim();
   const opt=(f,list,cur)=>list.map(([v,l])=>`<button type="button" data-a="pick" data-f="${f}" data-v="${v}" aria-pressed="${cur===v}" ${ro?'disabled':''}>${esc(l)}</button>`).join('');
-  const hcp=e.hcp_note_status==='sent'?pill('Note added in Housecall Pro','good'):e.hcp_note_status==='failed'?pill('Note not in Housecall Pro: '+(e.hcp_note_error||'failed'),'bad'):'';
+  const hcp=ro&&['sending','not_sent'].includes(e.hcp_note_status)&&e.outcome!=='covered'?pill('Note not in Housecall Pro yet','warn'):e.hcp_note_status==='sent'?pill('Note added in Housecall Pro','good'):e.hcp_note_status==='failed'?pill('Note not in Housecall Pro: '+(e.hcp_note_error||'failed'),'bad'):'';
   const covers=coverOptions(j),cov=e.outcome==='covered';
   const coverBtns=covers.map(c=>`<button type="button" data-a="pick" data-f="outcome" data-v="covered" data-c="${esc(c.profile_id)}" aria-pressed="${cov&&e.covered_by===c.profile_id}" ${ro?'disabled':''}>Covered by ${esc(c.name)}</button>`).join('');
   return `<section class="job" data-job="${esc(j.id)}">
@@ -299,7 +327,7 @@ function vEntry(j){
     <div class="muted">${esc([fmtTime(j.scheduled_start),j.job_type,j.description].filter(Boolean).join(' · '))}</div>
     ${vCo(j)}
     <div class="fld"><span class="lbl">What happened</span><div class="choices">${coverBtns}${opt('outcome',OUTCOMES,e.outcome)}</div></div>
-    ${cov?`<p class="muted">${esc(nameOfCo(j,e.covered_by))}'s report covers this job, so nothing more is needed from you. No second note goes to Housecall Pro.</p>`:''}
+    ${cov?`<p class="muted">${esc(nameOfCo(j,e.covered_by))}'s report covers this job, so nothing more is needed from you. No second note goes to Housecall Pro.${ro&&((S.co[j.id]||[]).find(c=>c.profile_id===e.covered_by)||{}).report_status!=='sent'?' '+pill(nameOfCo(j,e.covered_by)+' has not sent their report yet','warn'):''}</p>`:''}
     ${e.outcome==='needs_part'?vParts(j,ro):''}
     ${cov?'':`<div class="fld"><span class="lbl">Payment</span><div class="choices">${opt('paid',PAIDS,e.paid||'not_due')}</div></div>`}
     <div class="fld"><span class="lbl">Job notes</span>
@@ -317,10 +345,10 @@ function vEntry(j){
 function vUpdates(j,e){
   if(!e||!e.id)return '';
   const list=S.upd[j.id]||[],d=S.updOpen[j.id];
-  const past=list.map(u=>{const bad=[u.hcp_note_status==='failed'?'Housecall Pro':'',u.watch_status==='failed'?'Customer Watch':''].filter(Boolean);
+  const past=list.map(u=>{const bad=[u.hcp_note_status!=='sent'?'Housecall Pro':'',u.watch_status!=='posted'?'Customer Watch':''].filter(Boolean);
     return `<div>${pill('Updated '+fmtTime(u.created_at),'info')} <b>${esc(OUT[u.outcome])}</b>. Payment: ${esc(PAID[u.paid])}.
       <div class="txt">${esc(u.note)}</div>${u.close_out?`<div class="txt"><b>Office to do:</b> ${esc(u.close_out)}</div>`:''}
-      ${bad.length?`<div>${pill('Did not reach '+bad.join(' or '),'bad')} <button type="button" data-a="updretry" data-u="${esc(u.id)}">Try again</button></div>`:''}</div>`}).join('');
+      ${bad.length?`<div>${pill('Did not reach '+bad.join(' or '),'bad')} <button type="button" data-a="updretry" data-u="${esc(u.id)}" ${S.updBusy?'disabled':''}>${S.updBusy?'Sending…':'Try again'}</button>${/may have posted/.test(u.watch_error||'')?' '+esc(u.watch_error):''}</div>`:''}</div>`}).join('');
   if(!d)return `<div class="cobox">${past}<div><button type="button" data-a="updopen">Update this job</button></div></div>`;
   const opt=(f,list,cur)=>list.map(([v,l])=>`<button type="button" data-a="updpick" data-f="${f}" data-v="${v}" aria-pressed="${cur===v}">${esc(l)}</button>`).join('');
   return `<div class="cobox">${past}
@@ -361,9 +389,9 @@ function vMine(){
   const done=S.jobs.filter(j=>S.ent[j.id]&&S.ent[j.id].outcome).length,ro=locked();
   const isToday=S.date===todayCT();
   let top='';
-  if(ro){const fails=Object.values(S.ent).filter(e=>e.hcp_note_status==='failed').length;
-    top=`<div class="notice ${fails||S.rep.watch_error?'bad':'good'}">Sent at ${esc(fmtTime(S.rep.sent_at))}. ${fails?`${fails} note${fails>1?'s':''} did not reach Housecall Pro. Press Try again.`:'Every note is in Housecall Pro.'}
-      ${S.rep.watch_posted_at?' Close-out items are in Customer Watch.':S.rep.watch_error?' Customer Watch: '+esc(S.rep.watch_error):''}</div>`}
+  if(ro){const fails=notIn().length,watch=S.rep.watch_error||(S.rep.watch_posted_at?'':'Not posted yet.');
+    top=`<div class="notice ${fails||watch?'bad':'good'}">Sent at ${esc(fmtTime(S.rep.sent_at))}. ${fails?`${fails} note${fails>1?'s are':' is'} not in Housecall Pro yet. Press Try again.`:'Every note is in Housecall Pro.'}
+      ${S.rep.watch_posted_at?' Close-out items are in Customer Watch.':' Customer Watch: '+esc(watch)}</div>`}
   return `${top}
     ${S.jobs.length?S.jobs.map(vEntry).join(''):`<div class="notice">No jobs are assigned to you in Housecall Pro for ${esc(dayLabel(S.date))}.</div>`}
     <label class="fld" style="margin-top:16px"><span>Anything else about the day (truck, stock, hours)</span>
@@ -374,7 +402,7 @@ function vMine(){
       <div style="margin-top:8px"><button data-a="sendanyway">Send anyway</button></div></div>`:''}
     <div class="sendbar">
       <div class="grow muted">${ro?'This report is sent and locked.':`${done} of ${S.jobs.length} jobs filled in.${isToday?' Send by '+DUE+'.':''} Saved as you go.`}</div>
-      ${ro?((Object.values(S.ent).some(e=>e.hcp_note_status==='failed')||S.rep.watch_error)?'<button class="primary" data-a="send">Try again</button>':'')
+      ${ro?((notIn().length||!S.rep.watch_posted_at)?`<button class="primary" data-a="send" ${S.busy?'disabled':''}>${S.busy?'Sending…':'Try again'}</button>`:'')
         :`<button class="primary" data-a="send" ${S.busy||!S.jobs.length?'disabled':''}>${S.busy?'Sending…':'Send report'}</button>`}
     </div>`;
 }
@@ -409,7 +437,7 @@ function vSummary(){
         return `<div class="line"><div class="main">
           <div><b>#${esc(j.job_number||'')}</b> ${esc(j.customer_name||'')} <span class="muted">${esc(j.city||'')} · ${esc(workWord(j.work_status))}</span></div>
           <div>${e?pill(sumWord(e),['fixed','covered'].includes(e.outcome)?'good':'warn')+(e.outcome==='covered'?'':' '+pill('Payment: '+PAID[e.paid],e.paid==='no'?'bad':'')):pill('Not reported','warn')}
-            ${e&&e.hcp_note_status==='failed'?pill('Note not in Housecall Pro','bad'):''} ${j.balance_cents>0?pill('Balance '+money(j.balance_cents),'bad'):''}</div>
+            ${e&&(e.hcp_note_status==='failed'||(repOf[e.report_id].status==='sent'&&['sending','not_sent'].includes(e.hcp_note_status)&&e.outcome!=='covered'))?pill('Note not in Housecall Pro','bad'):''} ${j.balance_cents>0?pill('Balance '+money(j.balance_cents),'bad'):''}</div>
           ${e&&e.note?`<div class="txt">${esc(e.note)}</div>`:''}
           ${e&&e.close_out?`<div class="txt"><b>Office to do:</b> ${esc(e.close_out)}</div>`:''}
           ${e?(S.sum.upds||[]).filter(u=>u.entry_id===e.id).map(u=>`<div class="txt">${pill('Updated '+fmtTime(u.created_at),'info')} ${esc(u.note)}</div>`).join(''):''}

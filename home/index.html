@@ -81,7 +81,7 @@ const DEMO=['localhost','127.0.0.1'].includes(location.hostname)&&/[?&]demo=1/.t
 const SB=DEMO?null:Auth.client();
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const today=()=>new Date().toLocaleDateString('en-CA');
+const today=()=>new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'});
 const daysUntil=iso=>Math.round((new Date(iso+'T12:00:00')-new Date(today()+'T12:00:00'))/864e5);
 /* Manager is an Office (csr) account with profiles.manager set, so it is offered here as its own choice. */
 const ROLES=['admin','manager','partslead','csr','senior','tech','stock','pending'];
