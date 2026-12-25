@@ -62,6 +62,23 @@ await suite('Server functions', async () => {
     ok('a repeat is noted on the open work order, not on an old cancelled one', o.length === 2 && l[0].work_order_id === o.find((x) => x.status === 'contacting').id, l);
   }
 
+  {
+    // The older Microsoft connection reads several inboxes. The same email in two of them, and two runs at once.
+    const old = await loadFunction('work-order-collect', { MS_TENANT_ID: 't', MS_CLIENT_ID: 'c', MS_CLIENT_SECRET: 's' }), db = await freshDb();
+    await db.q(`insert into collector_config (key,value) values ('token','tok'),('senders','pm.test'),('mailboxes','a@own.test,b@own.test'),('start_at','2026-12-20T00:00:00Z') on conflict (key) do update set value=excluded.value`);
+    world(db, {
+      'login.microsoftonline.com': async () => Response.json({ access_token: 'at' }),
+      'graph.microsoft.com': async (_r, u) => { await wait(20);
+        return Response.json(/messages$/.test(u.pathname) ? { value: [{ id: 'g1', internetMessageId: '<g1@pm.test>', from: { emailAddress: { address: 'jobs@pm.test', name: 'PM' } }, subject: 'WO 7', receivedDateTime: '2026-12-21T10:00:00Z' }] }
+          : { subject: 'WO 7', body: { content: 'Fridge warm' }, receivedDateTime: '2026-12-21T10:00:00Z' }); },
+      '/functions/v1/work-order-read': async () => Response.json({ data: { is_work_order: true, source_name: 'PM', source_ref: '7', contacts: [{ name: 'Sam Sample' }] } }),
+    });
+    const run = () => call(old, {}, { 'x-collector-token': 'tok' }); await Promise.all([run(), run()]); const last = await run();
+    const got = await db.q('select status, mail_message_id from work_orders');
+    ok('Microsoft mail: two inboxes and two runs at once make one draft', got.length === 1 && got[0].status === 'draft', { got, last });
+    ok('Microsoft mail: the next run is not held up', last.body?.configured === true && !last.body?.busy && last.body?.problems?.length === 0, last);
+  }
+
   // ================= job copy =================
   const sync = await loadFunction('jobs-sync');
   const iso = (d, h = 15) => { const t = new Date(Date.now() + d * 864e5); t.setUTCHours(h, 0, 0, 0); return t.toISOString(); };
