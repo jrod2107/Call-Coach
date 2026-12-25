@@ -133,6 +133,7 @@ The reading position (`watermark:google:<mailbox>`) only moves past an email tha
 | Two drafts from one email | The timer and "Check the mailbox now" overlap | `work-order-collect/index.ts:232` | Fixed in PR #37 |
 | Two drafts from one email | The draft saves, its log line does not, and the next run starts over | same | Fixed in PR #37 |
 | One email Gmail will not open stops all mail behind it for good | The failure was not counted as an attempt | `work-order-collect/index.ts:406`, `gmail.ts:111` | Fixed in PR #37 |
+| The same block on the Microsoft 365 connection, which is the one the live Hub used on Dec 25, 2026 | One email Microsoft will not open stops that inbox on every run | The Microsoft part of `work-order-collect/index.ts`, read in the code | Open |
 | A cancelled order that is sent again never shows up | It matches the cancelled one and only leaves a note there | `work-order-collect/index.ts:105` | Fixed in PR #37 |
 | A follow-up note is written twice | The note saves, its log line does not | Read in the code, not reproduced | Open |
 | With more than 1,000 unread emails, the oldest are skipped | Gmail lists newest first and the walk stops after 10 pages | `gmail.ts`, not reproduced | Open |
