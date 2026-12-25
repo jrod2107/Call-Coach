@@ -12,3 +12,13 @@ node ops/tests/work-order-collect.e2e.mjs      # the whole collector: reader dow
 ```
 
 Run them after any change to `work-order-collect`.
+
+# Checks for states and moves
+
+`states/` runs the real database rules, server functions and pages against a throwaway database and pretend outside
+services. What they protect is in `docs/state-machines.md`. The first lines of `states/run.mjs` say what must be installed.
+
+```
+node ops/tests/states/run.mjs           # everything, about 15 seconds
+node ops/tests/states/run.mjs eod       # one file
+```

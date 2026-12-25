@@ -76,5 +76,16 @@ await suite('Database rules', async () => {
   await db.as(csr, `insert into job_triage (job_id, status, parts_call) values ($1,'triaged','none')`, [job]);
   await refused('a triaged job always says whether it needs parts', db.as(csr, `update job_triage set parts_call=null where job_id=$1`, [job]));
   ok('putting it back on the list still works', (await db.as(csr, `update job_triage set status='needs', parts_call=null where job_id=$1 returning status`, [job]))[0].status === 'needs');
+
+  await refused('an order already booked to a job by hand cannot be given an intake as well', (async () => { const id = await wo('new'); await setWo(csr, id, `status='booked', hcp_job_number='7', booked_no_intake_by='Cora'`); return setWo(csr, id, `intake_id=$2`, [await intake()]); })(), /already linked/);
+
+  // ---- the new table and functions are for the server only
+  await db.q(`insert into hcp_job_requests (key, state) values ('k1','asking')`);
+  const people = { pending: await db.person('Pia', 'pending'), technician: tech, 'stock helper': await db.person('Sam', 'stock'), office: csr, 'parts lead': lead, manager: await db.person('Mona', 'csr', { manager: true }), admin };
+  const closed = [`select * from hcp_job_requests`, `insert into hcp_job_requests (key, state) values ('k2','made')`, `update hcp_job_requests set state='made'`, `delete from hcp_job_requests`,
+    `select replace_job_visits(array['${job}']::uuid[], '[]'::jsonb, now())`, `select triage_replace_ai_parts('${job}', '[]'::jsonb)`];
+  for (const [who, person] of Object.entries(people)) for (const sql of closed) await refused(`${who} cannot run: ${sql.slice(0, 44)}`, db.as(person, sql), /permission denied/);
+  for (const sql of closed) await refused(`signed out cannot run: ${sql.slice(0, 44)}`, db.as({ jwt: 'anon' }, sql), /permission denied/);
+  ok('nothing in the request record changed', (await db.one(`select count(*)::int n, min(state) s from hcp_job_requests`)).s === 'asking');
   void statusOf;
 });
