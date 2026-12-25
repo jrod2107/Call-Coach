@@ -84,9 +84,9 @@ const SB=Auth.client();
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const LEAD_DAYS=30;
-const today=()=>new Date().toLocaleDateString('en-CA');
+const today=()=>new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'});
 const day=iso=>String(iso||'').slice(0,10);
-const daysSince=iso=>iso?Math.max(0,Math.round((new Date(today()+'T12:00:00')-new Date(day(new Date(iso).toLocaleDateString('en-CA'))+'T12:00:00'))/864e5)):null;
+const daysSince=iso=>iso?Math.max(0,Math.round((new Date(today()+'T12:00:00')-new Date(day(new Date(iso).toLocaleDateString('en-CA',{timeZone:'America/Chicago'}))+'T12:00:00'))/864e5)):null;
 const daysSinceDate=d=>d?Math.max(0,Math.round((new Date(today()+'T12:00:00')-new Date(day(d)+'T12:00:00'))/864e5)):null;
 const daysUntil=d=>Math.round((new Date(day(d)+'T12:00:00')-new Date(today()+'T12:00:00'))/864e5);
 const fmtDate=d=>d?new Date(day(d)+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'}):'';
@@ -105,7 +105,8 @@ const ctWhen=iso=>{const d=ctDay(iso),t=ctToday();
   return new Date(iso).toLocaleDateString('en-US',{timeZone:TZ,weekday:'short',month:'short',day:'numeric'});};
 const S={session:null,me:null,wos:[],jobs:[],leads:[],marks:new Map(),open:null,saving:false,loading:false,loaded:false,err:''};
 const mkey=(kind,key)=>kind+':'+key;
-const markOf=it=>S.marks.get(mkey(it.kind,it.key));
+/* "Already scheduled" was about the parts that were in at that time. A part that came in later needs a new look. */
+const markOf=it=>{const m=S.marks.get(mkey(it.kind,it.key));return m&&m.state==='scheduled'&&it.latest&&it.latest>ctDay(m.set_at)?undefined:m};
 /* A mark brings an item to the top: "no answer" from an earlier day, or a hold whose date has come. */
 const isDue=m=>!!m&&m.state!=='scheduled'&&((m.state==='no_answer'&&ctDay(m.set_at)<ctToday())||(m.state==='hold'&&m.hold_until&&m.hold_until<=ctToday()));
 async function loadMarks(){
@@ -141,12 +142,14 @@ async function load(){
     j.parts.push(x);
     const got=x.received_on||day(x.updated_at);
     if(got&&(!j.since||got<j.since))j.since=got;
+    if(got&&(!j.latest||got>j.latest))j.latest=got;
     if(x.return_by&&(!j.return_by||x.return_by<j.return_by))j.return_by=x.return_by;
     by.set(k,j);
   }
   S.jobs=[...by.values()].sort((a,b)=>String(a.since||'').localeCompare(String(b.since||'')));
   /* Is a visit already on the schedule? Housecall Pro keeps a return visit on the same job, and the job copy's
-     scheduled_end is its last visit. A visit on a later day than the parts arrived means the return is booked. */
+     scheduled_end is its last visit. A visit on a later day than the first part arrived, and not before the newest
+     one did, means the return is booked. */
   const nums=[...new Set(S.jobs.map(j=>j.job_number).filter(Boolean))];
   if(nums.length){
     const r=await SB.from('jobs').select('job_number,scheduled_end,work_status,canceled_at,deleted_at').in('job_number',nums).limit(1000);
@@ -156,7 +159,7 @@ async function load(){
       if(x.canceled_at||x.deleted_at||!x.scheduled_end||/cancel/i.test(x.work_status||''))continue;
       const d=ctDay(x.scheduled_end);if(!last.has(x.job_number)||d>last.get(x.job_number))last.set(x.job_number,d);
     }
-    for(const j of S.jobs){const d=last.get(j.job_number);if(d&&j.since&&d>j.since)j.visit=d}
+    for(const j of S.jobs){const d=last.get(j.job_number);if(d&&j.since&&d>j.since&&d>=j.latest)j.visit=d}
   }
   /* A saved lead drops off once a later call from the same phone number was booked as a job. */
   const all=i.data||[],booked=all.filter(x=>x.outcome==='job');

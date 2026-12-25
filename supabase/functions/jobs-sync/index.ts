@@ -12,7 +12,12 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 // the job list is asked for every job whose schedule overlaps the range (starts before its end, ends after its
 // start). Each job's visits go to job_visits: one visit made from the job's own schedule, or, when the schedule
 // spans more than 8 hours, the visits read one by one from Housecall Pro. A job's old visit rows are replaced
-// on every run that reads it, so a removed or moved visit disappears from the site too.
+// on every run that reads it, so a removed or moved visit disappears from the site too. The swap is one database
+// step (replace_job_visits), and an older read never replaces a newer one.
+//
+// Jobs that went missing: a job taken off the schedule, moved out of the range or deleted is not in the list any more,
+// and would keep its old date here for good. After the list, up to 20 jobs that this site still holds in the range but
+// Housecall Pro did not return are read one by one. States and moves: docs/state-machines.md.
 //
 // Contact details and notes go to job_private, which no signed-in user can read directly; see job_details()
 // in the migration.
@@ -27,6 +32,7 @@ const ANON = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
 const MAX_PAGES = 12;     // 100 jobs a page; a run stops here and says so
 const MULTI_VISIT_MS = 8 * 36e5;   // a schedule longer than this is read visit by visit
 const VISIT_FETCHES_AT_ONCE = 4;
+const MISSING_PER_RUN = 20;
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -187,6 +193,8 @@ Deno.serve(async (req: Request) => {
 
   const seen = new Map<string, ReturnType<typeof toRows>>();
   const raw = new Map<string, Row>();
+  const gone: string[] = [];         // site ids of jobs Housecall Pro no longer has
+  const began = new Date().toISOString();
   let pages = 0, capped = false;
   try {
     for (let page = 1; ; page++) {
@@ -201,6 +209,17 @@ Deno.serve(async (req: Request) => {
       const r = await hcpJobs("page=1&page_size=100&sort_by=created_at&sort_direction=desc");
       pages++;
       for (const j of r.jobs) if (j && j.id) { seen.set(String(j.id), toRows(j)); raw.set(String(j.id), j); }
+    }
+    // A list that was cut short says nothing about the jobs that are not on it.
+    const missing = capped ? [] : (await db(`jobs?deleted_at=is.null&scheduled_start=lte.${enc(to.toISOString())}&scheduled_end=gte.${enc(from.toISOString())}&synced_at=lt.${enc(began)}&select=id,hcp_job_id&order=synced_at&limit=1000`))
+      .filter((j) => !seen.has(String(j.hcp_job_id))).slice(0, MISSING_PER_RUN);
+    for (let i = 0; i < missing.length; i += VISIT_FETCHES_AT_ONCE) {
+      await Promise.all(missing.slice(i, i + VISIT_FETCHES_AT_ONCE).map(async (m) => {
+        try {
+          const j = await hcpGet(`/jobs/${enc(String(m.hcp_job_id))}`);
+          if (j && j.id) { seen.set(String(j.id), toRows(j)); raw.set(String(j.id), j); }
+        } catch (e) { if (/\b404\b/.test((e as Error).message)) gone.push(String(m.id)); }   // anything else: next run
+      }));
     }
   } catch (e) {
     return json({ error: (e as Error).message }, 502);
@@ -227,22 +246,25 @@ Deno.serve(async (req: Request) => {
       }
       saved += rows.length;
     }
+    if (gone.length) {
+      await db(`jobs?id=in.(${gone.join(",")})&deleted_at=is.null`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ deleted_at: began, synced_at: began }) });
+      await db("rpc/replace_job_visits", { method: "POST", body: JSON.stringify({ p_jobs: gone, p_visits: [], p_read_at: began }) });
+    }
     // Visits. A few jobs are read at a time; a job whose visits could not be read keeps its old rows.
     const list = [...raw.entries()].filter(([id]) => jobIds.has(id));
     let visitRows = 0, visitFails = 0;
     for (let i = 0; i < list.length; i += VISIT_FETCHES_AT_ONCE) {
       const part = list.slice(i, i + VISIT_FETCHES_AT_ONCE);
       const got = await Promise.all(part.map(([, j]) => visitsOf(j)));
-      const done: string[] = [], rows: Row[] = [], now = new Date().toISOString();
+      const done: string[] = [], rows: Row[] = [];
       part.forEach(([id], k) => {
         const v = got[k];
         if (v === null) { visitFails++; return; }
         const job_id = jobIds.get(id)!;
         done.push(job_id);
-        for (const x of v) rows.push({ ...x, job_id, synced_at: now });
+        for (const x of v) rows.push({ ...x, job_id });
       });
-      if (done.length) await db(`job_visits?job_id=in.(${done.join(",")})`, { method: "DELETE", headers: { Prefer: "return=minimal" } });
-      if (rows.length) await db("job_visits?on_conflict=id", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(rows) });
+      if (done.length) await db("rpc/replace_job_visits", { method: "POST", body: JSON.stringify({ p_jobs: done, p_visits: rows, p_read_at: began }) });
       visitRows += rows.length;
     }
 
@@ -252,7 +274,7 @@ Deno.serve(async (req: Request) => {
     for (const [email, id] of staff) {
       await db(`profiles?email=eq.${enc(email)}&hcp_employee_id=is.null`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ hcp_employee_id: id }) });
     }
-    const summary = { at: new Date().toISOString(), jobs: saved, visits: visitRows, visit_errors: visitFails, pages, capped, range: ranged ? `${body.from} to ${body.to}` : "rolling" };
+    const summary = { at: new Date().toISOString(), jobs: saved, visits: visitRows, visit_errors: visitFails, gone: gone.length, pages, capped, range: ranged ? `${body.from} to ${body.to}` : "rolling" };
     await db("collector_config?on_conflict=key", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify({ key: "jobs_last_sync", value: JSON.stringify(summary), updated_at: new Date().toISOString() }) });
     return json({ ok: true, ...summary });
   } catch (e) {
