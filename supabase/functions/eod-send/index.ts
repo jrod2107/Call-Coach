@@ -8,13 +8,16 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 // 3. Adds each job line's note to that job in Housecall Pro (POST /jobs/{id}/notes). Lines already sent are skipped,
 //    so calling this again only retries what failed. A job marked "Covered by" another technician gets no note
 //    from this report: the other technician's report writes it, and names the helpers ("Worked with").
-// 4. Locks the report (status "sent") and posts the close-out items to the Customer Watch team chat through the
-//    incoming webhook in the CUSTOMER_WATCH_WEBHOOK_URL secret. The post names the job number and customer only:
-//    no phone numbers, emails or addresses.
+// 4. Marks the report sent only after every job note is confirmed sent (or covered). Partial failures leave it
+//    draft so the same endpoint can retry failed lines. It then posts close-out items to Customer Watch.
+//    Customer Watch has its own persisted completion marker and can be retried independently.
 //
-// Secrets: HCP_API_KEY (already set for the hcp function). The Customer Watch webhook link is the
-// CUSTOMER_WATCH_WEBHOOK_URL secret if set, otherwise the "customer_watch_webhook" row in collector_config.
-// The service key is used only to write the results (sent status, note results), never to decide access.
+// NOTE: A timeout after Housecall Pro accepts a note but before this function records "sent" is ambiguous.
+// Retrying can create a duplicate external note because Housecall Pro's notes endpoint has no idempotency key
+// in this integration. The database marker alone cannot provide exactly-once delivery.
+//
+// Secrets: HCP_API_KEY. Customer Watch webhook is CUSTOMER_WATCH_WEBHOOK_URL or collector_config.
+// The service key writes results only, never decides access.
 
 const HCP_BASE = "https://api.housecallpro.com";
 const ALLOWED_ORIGINS = ["https://jrod2107.github.io", "http://localhost:8000", "http://localhost:5173"];
@@ -37,25 +40,21 @@ function cors(origin: string | null) {
     "Access-Control-Allow-Methods": "POST, OPTIONS",
   };
 }
-
 function claims(jwt: string): Row {
   try {
     const b = jwt.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
     return JSON.parse(atob(b + "=".repeat((4 - b.length % 4) % 4)));
   } catch { return {}; }
 }
-
 const URL_ = () => Deno.env.get("SUPABASE_URL") || "";
 const ANON = () => Deno.env.get("SUPABASE_ANON_KEY") || "";
 const SERVICE = () => Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 
-// A REST call as the signed-in user (database rules apply).
 async function asUser(jwt: string, path: string): Promise<Row[]> {
   const r = await fetch(`${URL_()}/rest/v1/${path}`, { headers: { Authorization: `Bearer ${jwt}`, apikey: ANON() } });
   if (r.status !== 200) throw new Error(`read failed (${r.status})`);
   return await r.json();
 }
-// A write with the service key: only for results, after access was checked as the user.
 async function patch(table: string, id: string, body: Row) {
   const r = await fetch(`${URL_()}/rest/v1/${table}?id=eq.${encodeURIComponent(id)}`, {
     method: "PATCH",
@@ -64,7 +63,6 @@ async function patch(table: string, id: string, body: Row) {
   });
   if (r.status >= 300) throw new Error(`save failed (${r.status})`);
 }
-
 async function hcpNote(hcpJobId: string, content: string): Promise<string | null> {
   const key = Deno.env.get("HCP_API_KEY");
   if (!key) return "The Housecall Pro key is not set up.";
@@ -76,8 +74,6 @@ async function hcpNote(hcpJobId: string, content: string): Promise<string | null
   if (r.status >= 300) return `Housecall Pro said ${r.status}.`;
   return null;
 }
-
-// The Customer Watch link is kept in collector_config, which no signed-in user can read (service key only).
 async function watchHook(): Promise<string> {
   const r = await fetch(`${URL_()}/rest/v1/collector_config?key=eq.customer_watch_webhook&select=value`, {
     headers: { Authorization: `Bearer ${SERVICE()}`, apikey: SERVICE() },
@@ -86,17 +82,11 @@ async function watchHook(): Promise<string> {
   const rows = (await r.json()) as Row[];
   return rows.length ? String(rows[0].value || "") : "";
 }
-
 const dayLabel = (d: string) =>
   new Date(d + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
-
-// A line needs the office when the tech wrote a close-out, payment was not collected, or the job is not finished.
-// A job covered by another technician only needs the office if this tech wrote something for them.
 const needsOffice = (e: Row) =>
   String(e.close_out || "").trim() !== "" ||
   (e.outcome !== "covered" && (e.paid === "no" || ["needs_part", "return_visit", "quote_given", "no_one_home"].includes(String(e.outcome))));
-
-// The other technicians on these jobs and what they put (eod_co_techs, read as the user).
 async function coTechs(jwt: string, day: string, jobIds: unknown[]): Promise<Row[]> {
   const r = await fetch(`${URL_()}/rest/v1/rpc/eod_co_techs`, {
     method: "POST",
@@ -114,8 +104,7 @@ Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors(origin) });
   if (req.method !== "POST") return reply(405, { error: "POST only" });
 
-  // ---- who is calling
-  const jwt = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
+  const jwt = (req.headers.get("authorization") || "").replace(/^Bearer\\s+/i, "").trim();
   if (!jwt.startsWith("eyJ")) return reply(401, { error: "Sign in with a City Appliance staff account." });
   const u = await fetch(`${URL_()}/auth/v1/user`, { headers: { Authorization: `Bearer ${jwt}`, apikey: ANON() } });
   if (u.status !== 200) return reply(401, { error: "Sign in with a City Appliance staff account." });
@@ -129,7 +118,6 @@ Deno.serve(async (req: Request) => {
   if (!/^[0-9a-f-]{36}$/i.test(reportId)) return reply(400, { error: "No report was named." });
 
   try {
-    // ---- read as the user: the database rules decide
     const reps = await asUser(jwt, `eod_reports?id=eq.${reportId}&select=*`);
     if (reps.length !== 1 || reps[0].user_id !== uid) return reply(403, { error: "You can only send your own report." });
     const rep = reps[0];
@@ -143,12 +131,10 @@ Deno.serve(async (req: Request) => {
     const co = await coTechs(jwt, String(rep.work_date), entries.map((e) => e.job_id));
     const nameOf = new Map(co.map((c) => [c.profile_id, String(c.name || "another technician")]));
 
-    // ---- notes into Housecall Pro
     const results: Row[] = [];
     for (const e of entries) {
       const j = jobOf.get(e.job_id);
       if (e.hcp_note_status === "sent") { results.push({ job_id: e.job_id, ok: true }); continue; }
-      // Covered by another technician: their report writes the note, so nothing goes to Housecall Pro from this one.
       if (e.outcome === "covered") { results.push({ job_id: e.job_id, ok: true, covered: true }); continue; }
       if (!j) {
         await patch("eod_job_entries", String(e.id), { hcp_note_status: "failed", hcp_note_error: "You cannot see this job." });
@@ -164,17 +150,19 @@ Deno.serve(async (req: Request) => {
         String(e.note || "").trim() ? `Note: ${String(e.note).trim()}` : "",
         String(e.close_out || "").trim() ? `Office to do: ${String(e.close_out).trim()}` : "",
       ].filter(Boolean);
-      const err = await hcpNote(String(j.hcp_job_id), lines.join("\n"));
+      const err = await hcpNote(String(j.hcp_job_id), lines.join("\\n"));
       await patch("eod_job_entries", String(e.id), err
         ? { hcp_note_status: "failed", hcp_note_error: err }
         : { hcp_note_status: "sent", hcp_note_at: new Date().toISOString(), hcp_note_error: null });
       results.push({ job_id: e.job_id, ok: !err, error: err });
     }
 
-    // ---- lock the report
-    if (rep.status !== "sent") await patch("eod_reports", reportId, { status: "sent", sent_at: new Date().toISOString() });
+    // A partial failure must not lock the report: a later invocation retries only unsent lines.
+    const notesComplete = results.every((r) => r.ok);
+    if (notesComplete && rep.status !== "sent") {
+      await patch("eod_reports", reportId, { status: "sent", sent_at: new Date().toISOString() });
+    }
 
-    // ---- Customer Watch
     let watch = rep.watch_posted_at ? "already posted" : "";
     if (!rep.watch_posted_at) {
       const open = entries.filter(needsOffice);
@@ -193,7 +181,7 @@ Deno.serve(async (req: Request) => {
           if (String(e.close_out || "").trim()) bits.push("office to do: " + String(e.close_out).trim());
           return `- Job #${j.job_number || "?"}, ${j.customer_name || "customer"}: ${bits.join("; ")}`;
         });
-        const text = `End-of-day report from ${who}, ${day}. Needs closing out:\n${items.join("\n")}`;
+        const text = `End-of-day report from ${who}, ${day}. Needs closing out:\\n${items.join("\\n")}`;
         const r = await fetch(hook, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
         if (r.status < 300) {
           watch = "posted";
@@ -204,7 +192,7 @@ Deno.serve(async (req: Request) => {
         }
       }
     }
-    return reply(200, { ok: results.every((r) => r.ok), notes: results, watch });
+    return reply(200, { ok: notesComplete, notes: results, watch });
   } catch (e) {
     return reply(500, { error: String((e as Error).message || e) });
   }
