@@ -143,6 +143,26 @@ await suite('Server functions', async () => {
     ok('jobs that always fail do not keep the others from being drafted', !!(await t.db.one('select ai_at from job_triage where job_id=$1', [good]))?.ai_at);
   }
 
+  // ---- the AI account is empty, or has reached the monthly limit set on it ----
+  const EMPTY = 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.';
+  const CAPPED = 'You have reached your specified API usage limits. You will regain access on 2027-02-01 at 00:00 UTC.';
+  const turnedAway = (message) => Response.json({ type: 'error', error: { type: 'invalid_request_error', message } }, { status: 400 });
+  for (const [what, message, said] of [['is out of credit', EMPTY, /out of credit/], ['has reached its monthly limit', CAPPED, /monthly limit/]]) {
+    {
+      const t = await bench(() => turnedAway(message)); for (let i = 0; i < 3; i++) await t.job('j' + i, 1);
+      const r = await t.auto();
+      ok(`triage stops at the first job when the AI account ${what}`, t.asked.length === 1, t.asked.length);
+      ok(`and says the AI account ${what}`, r.body.errors.length === 1 && said.test(r.body.errors[0]), r.body);
+      ok('and no job is marked as failed for it', Number((await t.db.one('select count(*) n from job_triage where ai_failed_at is not null')).n) === 0);
+    }
+    for (const [fn, body] of [['work-order-read', { text: 'Dryer not heating' }], ['invoice-read', { files: [{ media_type: 'image/png', data: 'AAAA' }] }], ['label-read', { file: { media_type: 'image/png', data: 'AAAA' } }]]) {
+      const db = await freshDb(), boss = await db.person('Ada', 'admin'), read = await loadFunction(fn, { ANTHROPIC_API_KEY: 'k' });
+      world(db, { 'api.anthropic.com': async () => turnedAway(message) });
+      const r = await call(read, body, bearer(boss));
+      ok(`${fn} says the AI account ${what}`, r.status === 402 && said.test(r.body.error), r);
+    }
+  }
+
   // ================= making a job in Housecall Pro =================
   const hcp = await loadFunction('hcp');
   async function desk(onMake) {

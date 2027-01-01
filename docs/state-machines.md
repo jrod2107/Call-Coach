@@ -123,6 +123,7 @@ The reading position (`watermark:google:<mailbox>`) only moves past an email tha
 
 * No email from a known sender is ever lost: after three failures it is a bare draft or a visible error.
 * A company with auto-import off is never imported.
+* An AI account with no credit, or at the monthly limit set on it, is reported as that. It is never treated as a bad email.
 * One email makes at most one work order.
 * One run at a time.
 
@@ -360,6 +361,7 @@ Tables `job_triage`, `job_triage_parts`, `job_triage_messages`, page `triage/`, 
 * A new draft replaces only Claude's own undecided suggestions. Parts people suggested or decided stay.
 * What a person typed about the unit wins over Claude.
 * Name, address and phone never go to Claude.
+* When the AI account has no credit or is at its monthly limit, the timer stops at the first job and marks none as failed.
 
 **Do not copy**
 
