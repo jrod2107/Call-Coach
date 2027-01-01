@@ -101,6 +101,7 @@ async function claude(system: string, messages: { role: string; content: string 
     const t = await r.text().catch(() => "");
     console.error("anthropic", r.status, t.slice(0, 300));
     if (/credit balance/i.test(t)) throw new Error("Claude is out of credit.");
+    if (/usage limits/i.test(t)) throw new Error("Claude has reached its monthly limit.");
     throw new Error(r.status === 429 ? "Claude is busy just now. Try again in a minute." : `Claude request failed (${r.status})`);
   }
   const data = await r.json();

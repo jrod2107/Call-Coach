@@ -83,6 +83,9 @@ Deno.serve(async (req: Request) => {
   if (!r.ok) {
     const t = await r.text().catch(() => "");
     console.error("anthropic", r.status, t.slice(0, 300));
+    // Out of credit, or at the monthly limit set on the AI account: nobody's photo or email is at fault, so say so.
+    if (/credit balance/i.test(t)) return json({ error: "The AI account is out of credit" }, 402);
+    if (/usage limits/i.test(t)) return json({ error: "The AI account has reached its monthly limit" }, 402);
     return json({ error: `Claude request failed (${r.status})` }, r.status === 429 ? 429 : 502);
   }
   const res = await r.json();
