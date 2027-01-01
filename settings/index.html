@@ -281,7 +281,8 @@ function vReasons(){
 function vCollector(){
   if(!admin())return'';
   const c=S.col||{};let last={};try{last=JSON.parse(c.last_run||'{}')}catch(e){}
-  const boxes=String(c.mailboxes||'').split(',').map(s=>s.trim()).filter(Boolean);
+  const google=last.source==='google';   /* which mail the last check read, and the inboxes it opened */
+  const boxes=google&&Array.isArray(last.watched)?last.watched:String(c.mailboxes||'').split(',').map(s=>s.trim()).filter(Boolean);
   const tally={};S.mail.forEach(m=>{tally[m.outcome]=(tally[m.outcome]||0)+1});
   const mins=last.at?Math.round((Date.now()-new Date(last.at).getTime())/60000):null;
   const stale=mins!=null&&mins>30;
@@ -293,11 +294,12 @@ function vCollector(){
   <div class="box" style="max-width:none">
    <div>${health}</div>
    <div class="muted">Last 7 days: ${tally.draft||0} new work orders, ${tally.update||0} follow-ups added as notes, ${tally.duplicate||0} repeats, ${tally.ignored||0} other emails skipped${tally.error?`, <span class="bad">${tally.error} could not be read</span>`:''}.</div>
+   ${last.ok&&!stale&&!S.mail.length?`<div class="bad">No email from these senders in 7 days. If work orders came in, they are going to an inbox that is not watched here.</div>`:''}
    <label class="fld"><span>Senders it reads (the part after the @, separated by commas)</span><input id="colSenders" value="${esc(String(c.senders||'').split(',').join(', '))}" spellcheck="false" autocapitalize="off"></label>
    <div class="muted">Only email from these senders, and from the companies above that have auto-import on, is ever opened. Everything else in the inboxes is left alone. List a company's own email domain on its row above.</div>
    <div class="row"><button class="primary" data-a="savesenders">Save senders</button></div>
    <div class="fld"><span style="font-size:12px;color:var(--muted);font-weight:600">Inboxes it watches</span><div>${boxes.length?boxes.map(esc).join(', '):'None set.'}</div></div>
-   <div class="note">Adding or removing an inbox has two steps: Microsoft must allow it (a command in Exchange) and it must be added here. Ask for it to be changed so both happen together.</div>
+   <div class="note">${google?'This is Google mail, read only. Mail sent to a group, such as service@ or info@, is seen when the inbox above is a member of that group.':'This is the old Microsoft mail. Adding or removing an inbox has two steps: Microsoft must allow it (a command in Exchange) and it must be added here. Ask for it to be changed so both happen together.'}</div>
   </div>`;
 }
 function vIntakeLists(){

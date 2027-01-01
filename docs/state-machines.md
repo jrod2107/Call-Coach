@@ -119,12 +119,19 @@ every 10 minutes and by hand from Work orders. It reads mail and never changes t
 
 The reading position (`watermark:google:<mailbox>`) only moves past an email that is finished.
 
+**Which mail is read.** One connection at a time. Google is used once its secrets and `google_mailbox` are set. Until
+then it is the old Microsoft 365 connection. On Dec 31, 2026 the live Hub was still on Microsoft although the office had
+moved to Google Workspace. The old inboxes stopped getting mail in mid December, so every check said "ok" and found
+nothing. No emailed work order has reached the Hub since Dec 7: the AI reader was refused from Dec 8 to Dec 15, and the
+mail has gone to Google since. Once on Google, nothing in the old Microsoft inboxes is read again.
+
 **Must stay true**
 
 * No email from a known sender is ever lost: after three failures it is a bare draft or a visible error.
 * A company with auto-import off is never imported.
 * One email makes at most one work order.
 * One run at a time.
+* A check that finds nothing for a week is shown as a warning, not as "Working".
 
 **Do not copy**
 
@@ -133,10 +140,11 @@ The reading position (`watermark:google:<mailbox>`) only moves past an email tha
 | Two drafts from one email | The timer and "Check the mailbox now" overlap | `work-order-collect/index.ts:232` | Fixed in PR #37 |
 | Two drafts from one email | The draft saves, its log line does not, and the next run starts over | same | Fixed in PR #37 |
 | One email Gmail will not open stops all mail behind it for good | The failure was not counted as an attempt | `work-order-collect/index.ts:406`, `gmail.ts:111` | Fixed in PR #37 |
-| The same block on the Microsoft 365 connection, which is the one the live Hub used on Dec 25, 2026 | One email Microsoft will not open stops that inbox on every run | The Microsoft part of `work-order-collect/index.ts`, read in the code | Open |
+| The same block on the old Microsoft 365 connection | One email Microsoft will not open stops that inbox on every run | The Microsoft part of `work-order-collect/index.ts`, read in the code | Not being fixed. It ends with the move to Google. |
+| The Hub watches inboxes that no longer get mail and says "Working" | The office changes mail provider, the connection is not switched | Live data, Dec 31, 2026 | Switch to Google: open. Warning in Settings: fixed, live once published. |
 | A cancelled order that is sent again never shows up | It matches the cancelled one and only leaves a note there | `work-order-collect/index.ts:105` | Fixed in PR #37 |
 | A follow-up note is written twice | The note saves, its log line does not | Read in the code, not reproduced | Open |
-| With more than 1,000 unread emails, the oldest are skipped | Gmail lists newest first and the walk stops after 10 pages | `gmail.ts`, not reproduced | Open |
+| With more than 1,000 waiting emails, the oldest are skipped | Gmail lists newest first and the walk stopped after 10 pages | `functions.test.mjs` | Fixed, live once the function is deployed |
 
 ## 3. Parts
 
@@ -480,4 +488,4 @@ Each issue groups bugs with one cause, and says what to keep and what not to cop
 * **Tables older than the migrations** (profiles, intakes, calls, the coach and desk tables) have no "create table" in the repository. `ops/tests/states/base.sql` holds plain stand-ins for tests, not the real definitions.
 * **More than End of day writes to Housecall Pro**, although `CLAUDE.md` said it was the only one until PR #37. End of day is the only automatic one. The `hcp` function, used from Call intake and Work orders by office staff, can also create and change customers, add addresses, create jobs and leads, add job notes, change line items, and add or remove tags.
 * **Page content for Call intake, the call coach and the desk** lives in the table `protected_pages`, not in the repository.
-* **The timers** (mail every 10 minutes, job copy every 10 minutes and hourly, triage twice an hour, backup nightly) are database jobs, set up in the migrations.
+* **The timers** (mail every 10 minutes, job copy every 10 minutes and hourly, triage twice an hour, backup nightly) are database jobs, set up in the migrations. The triage timer has been switched off in the live database since Dec 8, 2026. Drafting from the Triage page does not use the timer.

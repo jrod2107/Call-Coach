@@ -469,7 +469,7 @@ Deno.serve(async (req: Request) => {
       }
     }
     if (readerDown) problems.push(`AI reader: ${readerDown.slice(0, 120)}. Emails are saved as drafts without it after three tries.`);
-    await setConfig("last_run", JSON.stringify({ at: new Date().toISOString(), ok: !problems.length, inboxes: gBoxes.length, problems, source: "google" }));
+    await setConfig("last_run", JSON.stringify({ at: new Date().toISOString(), ok: !problems.length, inboxes: gBoxes.length, problems, source: "google", watched: gBoxes }));
     return json({ configured: true, source: "google", looked_at: seen, read, tally, more, inboxes: gBoxes.length, problems });
   }
 
