@@ -16,9 +16,9 @@ against a throwaway database.
 source of truth for jobs and customers, that the Supabase database and the server functions stay, and that the pages are
 what gets replaced. If the database is replaced as well, the rules in "Must stay true" have to move with it.
 
-**Where the fixes are.** "Fixed in PR #37" means written and tested on a branch, **not live**. Until that pull request is
-merged, its migration applied and its functions deployed, the live Hub behaves as "Do not copy" describes. "Open" means no
-fix is written.
+**Where the fixes are.** "Fixed in PR #37" has three parts. Its database rules and server functions have been live since
+Dec 31, 2026. Its pages go live when the pull request is merged to `main`, so if you are reading this on `main`, all of it
+is live. "Open" means no fix is written. File and line numbers under "Evidence" point at the code from before the fixes.
 
 **Keeping this current.** A change to a status, a move, a guard or a retry changes this file in the same pull request, with
 a test in `ops/tests/states`. Run them all with `node ops/tests/states/run.mjs` (its first lines say what it needs).
@@ -371,8 +371,14 @@ Tables `job_triage`, `job_triage_parts`, `job_triage_messages`, page `triage/`, 
 
 ## 10. To book
 
-Page `tobook/`, table `booking_marks`. A list worked out from three sources: work orders in `new` or `contacting`, jobs with
-`received` parts, and calls saved without a booking in the last 30 days.
+Page `tobook/`, table `booking_marks`. A list worked out from four sources: work orders in `new` or `contacting`, jobs with
+`received` parts, calls saved without a booking in the last 30 days, and jobs whose status needs the office.
+
+**Job status** (PR #52) is worked out by the database function `job_statuses`, never stored: `follow_up`, `waiting`,
+`scheduled`, `confirmed`, `in_progress`, `reschedule`, `done_unpaid`, `paid`, `cancelled`, `lost`, `no_update`. The office
+can set `follow_up`, `waiting`, `reschedule` or `lost` (`job_status_marks`), which stands until something newer happens. A
+booked visit always wins. A confirmation (`visit_confirmations`) belongs to one visit time. The full rules are at the top of
+`supabase/migrations/20261229000000_job_statuses.sql`.
 
 **Mark**, one per item: none, `confirmed`, `hold` (needs a date), `no_answer` (counts tries), `scheduled`, `cleared`.
 Any to any, by the office. The database stamps who and when.
@@ -381,7 +387,7 @@ Any to any, by the office. The database stamps who and when.
 |---|---|
 | Follow up today | `no_answer` from an earlier day, or a `hold` whose date has come |
 | Confirmed ready to book | `confirmed` |
-| Already scheduled | marked `scheduled`, or a visit after the parts arrived |
+| Already scheduled | marked `scheduled` (for a job with a status, one day only), or a visit after the parts arrived |
 | Its own list | everything else |
 
 **Must stay true**
@@ -396,7 +402,7 @@ Any to any, by the office. The database stamps who and when.
 |---|---|---|---|
 | A job with a new part disappears, so nobody books the visit | The visit was before the newest part, but after the first | `tobook/index.html:159` | Fixed in PR #37 |
 | Same, after an old "Already scheduled" mark | Marks never end | `tobook/index.html:108` | Fixed in PR #37 |
-| "Confirmed ready to book" stays after the visit has been and gone | Marks never end | Read in the code | Open |
+| "Confirmed ready to book" stays after the visit has been and gone | Marks never end | Read in the code | Open for work orders, calls and jobs without a status. With a status, a mark older than the status no longer counts (PR #52). |
 
 ## 11. Accounts, sign-in and kept-back pages
 
@@ -472,6 +478,6 @@ Each issue groups bugs with one cause, and says what to keep and what not to cop
 * **The live table `vendor_quotes`** (a vendor's price and stock for a part number, kept as history) and its view `vendor_quotes_latest` (the newest per part, vendor and branch) are in the live database but in no migration. So are the functions `rank_part_quotes`, `part_sell_price`, `search_knowledge`, `vendor_quotes_guard`, `vendor_quotes_to_catalog`, `desk_ask_deleted` and `desk_ask_to_knowledge`. A database built from the repository alone lacks them.
 * **Seven live server functions are not in the repository**, among them the ones the call coach page uses. List the functions in Supabase before replacing anything.
 * **Tables older than the migrations** (profiles, intakes, calls, the coach and desk tables) have no "create table" in the repository. `ops/tests/states/base.sql` holds plain stand-ins for tests, not the real definitions.
-* **More than End of day writes to Housecall Pro**, although `CLAUDE.md` on `main` says it is the only one (corrected in PR #37). End of day is the only automatic one. The `hcp` function, used from Call intake and Work orders by office staff, can also create and change customers, add addresses, create jobs and leads, add job notes, change line items, and add or remove tags.
+* **More than End of day writes to Housecall Pro**, although `CLAUDE.md` said it was the only one until PR #37. End of day is the only automatic one. The `hcp` function, used from Call intake and Work orders by office staff, can also create and change customers, add addresses, create jobs and leads, add job notes, change line items, and add or remove tags.
 * **Page content for Call intake, the call coach and the desk** lives in the table `protected_pages`, not in the repository.
 * **The timers** (mail every 10 minutes, job copy every 10 minutes and hourly, triage twice an hour, backup nightly) are database jobs, set up in the migrations.
