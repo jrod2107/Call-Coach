@@ -297,8 +297,9 @@ only automatic writing into Housecall Pro.
 
 **Report:** `draft` → `sent`. One per technician per day. No way back. Sending needs an answer on every job.
 
-**Answer on a job:** `fixed`, `needs_part`, `return_visit`, `quote_given`, `no_one_home`, `declined`, `other`, or `covered`
-(another technician's report has it). **Payment:** `yes`, `no`, `not_due`.
+**Answer on a job:** `fixed`, `needs_part`, `return_visit`, `diagnosed` (Diagnostic only), `quote_given`, `no_one_home`, `declined`,
+`other`, or `covered` (another technician's report has it). It is picked on End of day or tapped on the visit on Home; both save the
+same line on the same draft. **Payment:** `yes`, `no`, `not_due`.
 
 **Note to Housecall Pro**, on each answer and each later update. The post to Customer Watch follows the same machine:
 
@@ -315,8 +316,27 @@ Before PR #37 there is no `sending` and no `not_needed`, which is the cause of m
 **Update:** after sending, a job can be updated any number of times. Each is a new row, a new note and a new post. What was
 sent first stays. The answer on the job shows the newest update.
 
+**Visit results:** `visit_results()` gives one row per job per day, and `daily_visit_counts()` adds up the day for the office. A visit has
+two facts, kept apart. *How it ended* is the answer above, counted as soon as it is saved, also from a draft. *Why we went* is worked out:
+
+| Why | When |
+|---|---|
+| `part_install` | The last answer on the job was `needs_part` |
+| `callback`, `possible` | The last answer was `fixed` within 90 days, or the job is tagged "Possible callback" and nobody has worked on it yet |
+| `other_return` | Any other return trip |
+| `install` | Tagged "Install", or called an install |
+| `first` | None of these. "No one home" does not count as having been there. |
+
+`callback` moves from `possible` to `yes` or `no`, by an admin only, and can be changed later. `visit_facts` keeps what a person corrected: why
+we went, the callback answer, and the office's answer where no technician gave one.
+
 **Must stay true**
 
+* A visit is one job on one day. Two technicians on it count once: the lead tech's answer, then a sent one, then the newest.
+* An answered visit stays on its day, also after Housecall Pro moves the visit or cancels the job.
+* Only answered visits are in the numbers, and the number answered is always shown beside them.
+* A possible callback is never in the callback count. A technician or the office cannot take it off.
+* The office's answer never covers up a technician's.
 * A sent report never changes. Lock it first, then read what to send.
 * Each note reaches Housecall Pro once, whatever is pressed, repeated or cut off.
 * One failed job never stops the notes after it.

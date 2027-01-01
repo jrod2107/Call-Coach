@@ -10,6 +10,7 @@
 //   functions.test.mjs   mail collector, job copy, triage, making a job in Housecall Pro
 //   pages.test.mjs       the pages in a real browser
 //   job-statuses*.mjs    the status each job gets, and its pages
+//   visit-results*.mjs   how each visit ended, why we went, the daily count, and its pages
 //
 // One file only: node ops/tests/states/run.mjs eod
 // To see how things were before a migration: BEFORE=20261226 node ops/tests/states/guards.test.mjs

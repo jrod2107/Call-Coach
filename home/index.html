@@ -56,6 +56,13 @@ td select{width:150px}
 .visits .c span{color:var(--muted);font-size:13px}
 @media (max-width:480px){.visits a{flex-wrap:wrap;gap:4px 10px}.visits .t{width:auto}.visits .c{flex-basis:100%;order:3}}
 .empty{padding:14px;color:var(--muted)}
+.res{padding:0 14px 12px;display:flex;flex-direction:column;gap:8px}
+.res .row{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
+.res .lbl{font-size:13px;color:var(--muted);font-weight:600}
+.res button{min-height:44px;padding:8px 14px}
+.res .choices{display:flex;flex-wrap:wrap;gap:8px}
+.res .choices button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+@media (max-width:480px){.res .choices button{flex:1 1 calc(50% - 4px)}}
 .eod{display:flex;flex-direction:column;gap:8px;padding:14px}
 .eod b{font-size:15px}
 a.btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:8px 14px;border-radius:var(--r);font-weight:600;text-decoration:none;border:1px solid var(--line);color:var(--ink);background:var(--surface)}
@@ -73,6 +80,7 @@ a.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--ac
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="../config.js"></script>
 <script src="../auth.js"></script>
+<script src="../visitresults.js"></script>
 <script>
 /* Home: one page per role. It only reads data the signed-in person may already see (row-level security decides),
    and shows the tools that role can open. First version: Parts desk and intake numbers. */
@@ -128,6 +136,7 @@ async function load(){
   render();
   loadDay();
   loadTriage();
+  loadCounts();
 }
 /* Today's visits for this person, and today's End of day report. The database only returns this person's own
    report, and only jobs they may see; job data needs the 6-digit code. */
@@ -144,11 +153,76 @@ async function loadDay(){
         .gte('scheduled_start',dayStart(d)).lt('scheduled_start',dayStart(nextDay(d))).order('scheduled_start').limit(100),
       SB.from('eod_reports').select('id,status,sent_at').eq('user_id',S.me.id).eq('work_date',d).maybeSingle()]);
     if(j.error)throw j.error;
-    let filled=0;
-    if(!r.error&&r.data&&r.data.status!=='sent'){const e=await SB.from('eod_job_entries').select('id',{count:'exact',head:true}).eq('report_id',r.data.id);filled=e.count||0}
-    S.day={jobs:onePerJob(j.data||[]),rep:r.error?null:r.data,eodErr:!!r.error,filled};
+    const jobs=onePerJob(j.data||[]),ids=jobs.map(x=>x.id),none={data:[]};
+    /* This person's answers so far, the other technicians on shared jobs, and why we went. Any of these missing only hides its own part. */
+    const [e,c,l,w]=await Promise.all([
+      !r.error&&r.data?SB.from('eod_job_entries').select('id,job_id,outcome,paid,covered_by').eq('report_id',r.data.id):none,
+      ids.length?SB.rpc('eod_co_techs',{p_date:d,p_jobs:ids}):none,
+      SB.from('profiles').select('lead_tech').eq('id',S.me.id).maybeSingle(),
+      ids.length?VisitResults.list(SB,d):none]);
+    const by=(a,k)=>Object.fromEntries((a||[]).map(x=>[x[k],x])),co={};for(const x of c.data||[])(co[x.job_id]=co[x.job_id]||[]).push(x);
+    S.day={date:d,jobs,rep:r.error?null:r.data,eodErr:!!r.error||!!e.error,ent:by(e.data,'job_id'),co,lead:!!(l.data&&l.data.lead_tech),why:by(w.data,'job_id')};
   }catch(e){S.day={err:e.message||String(e)}}
   render();
+}
+/* How a visit ended, tapped on the visit. It is the same answer as on End of day: it is saved there as the draft, so
+   End of day opens with it filled in, and the daily count has it even if the report is never sent. */
+const openAt={};   /* job id -> 'end', 'pay' or 'why': which question is showing. false = put away by the person. */
+let makingRep=null;
+function ensureRep(){
+  const D=S.day;if(D.rep)return Promise.resolve(D.rep);
+  return makingRep||(makingRep=(async()=>{
+    if(DEMO)return D.rep={id:'demo-r',status:'draft'};
+    const q=()=>SB.from('eod_reports').select('id,status,sent_at').eq('user_id',S.me.id).eq('work_date',D.date).maybeSingle();
+    const a=await SB.from('eod_reports').insert({work_date:D.date,user_name:S.me.display_name||S.me.email}).select('id,status,sent_at').single();
+    if(!a.error)return D.rep=a.data;
+    const b=await q();if(b.data)return D.rep=b.data;      /* End of day was opened meanwhile, on another device */
+    throw a.error})().finally(()=>{makingRep=null}));
+}
+let saveLine=Promise.resolve();   /* one save after the other, so a quick second tap never makes a second answer */
+function answer(jobId,patch){
+  const D=S.day;
+  return saveLine=saveLine.then(async()=>{
+    try{
+      const rep=await ensureRep();if(rep.status==='sent')throw new Error('today\'s report is already sent. Change it on End of day.');
+      const cur=D.ent[jobId]||{job_id:jobId,paid:'not_due'},next={...cur,...patch};if(next.outcome!=='covered')next.covered_by=null;
+      if(!DEMO){
+        const row={outcome:next.outcome,paid:next.paid,covered_by:next.covered_by||null};
+        let id=cur.id;
+        if(!id){const a=await SB.from('eod_job_entries').insert({report_id:rep.id,job_id:jobId,...row}).select('id').single();
+          if(!a.error)next.id=a.data.id;
+          else{const b=await SB.from('eod_job_entries').select('id').eq('report_id',rep.id).eq('job_id',jobId).maybeSingle();if(!b.data)throw a.error;id=next.id=b.data.id}}
+        if(id){const u=await SB.from('eod_job_entries').update(row).eq('id',id).select('id');if(u.error)throw u.error;if(!u.data.length)throw new Error('today\'s report is already sent. Change it on End of day.')}
+      }
+      D.ent[jobId]=next;return true;
+    }catch(e){toast('Not saved: '+(e.message||e),true);return false}
+  });
+}
+async function changeWhy(jobId,why){
+  const w=S.day.why[jobId];
+  if(!DEMO){const {error}=await VisitResults.setWhy(SB,jobId,S.day.date,why);if(error){toast('Not saved: '+error.message,true);return}}
+  w.why=why;w.callback=why==='callback'?'possible':null;openAt[jobId]=undefined;render();
+}
+/* The same rule as End of day: with a lead tech on the job, the others can say the lead covers it. */
+function covers(j){const D=S.day,co=D.co[j.id]||[],leads=co.filter(c=>c.lead_tech);return D.lead?[]:leads.length?leads:co}
+const coName=(j,id)=>((S.day.co[j.id]||[]).find(c=>c.profile_id===id)||{}).name||'another technician';
+function vResult(j,first){
+  const D=S.day,e=D.ent[j.id],w=D.why[j.id],sent=!!D.rep&&D.rep.status==='sent',R=VisitResults,at=openAt[j.id]===undefined?(first?'end':null):openAt[j.id];
+  if(D.eodErr)return '';
+  const id=esc(j.id),btn=(f,v,l,on,x='')=>`<button type="button" data-a="res" data-job="${id}" data-f="${f}" data-v="${esc(v)}" ${x} aria-pressed="${!!on}">${esc(l)}</button>`;
+  const why=w?`<div class="row"><span class="lbl">Why we're going</span>${pill(R.whyWord(w),w.callback&&w.callback!=='no'?'warn':'info')}${sent||w.callback?'':`<button type="button" data-a="resopen" data-job="${id}" data-v="why" aria-expanded="${at==='why'}">Change</button>`}</div>`:'';
+  if(at==='why'&&w&&!sent)return `<div class="res">${why}<div class="choices">${Object.entries(R.WHY).map(([k,l])=>btn('why',k,l,w.why===k)).join('')}</div>
+    <div><button type="button" data-a="resopen" data-job="${id}" data-v="">Keep it as it is</button></div></div>`;
+  const word=e&&(e.outcome==='covered'?'Covered by '+coName(j,e.covered_by):R.OUT[e.outcome]),co=(D.co[j.id]||[]).filter(c=>c.outcome&&c.outcome!=='covered');
+  const other=co.map(c=>`<div class="row"><span class="lbl">${esc(c.name)} put</span>${pill(R.OUT[c.outcome]||c.outcome)}</div>`).join('');
+  if(sent)return `<div class="res">${why}${other}<div class="row"><span class="lbl">How it ended</span>${e?pill(word,'good'):pill('No answer','warn')}</div></div>`;
+  if(at==='end')return `<div class="res">${why}${other}<div class="lbl" id="q-${id}">How did it end?</div>
+    <div class="choices" role="group" aria-labelledby="q-${id}">${covers(j).map(c=>btn('outcome','covered','Covered by '+c.name,e&&e.covered_by===c.profile_id,`data-c="${esc(c.profile_id)}"`)).join('')}${R.OUTCOMES.map(([k,l])=>btn('outcome',k,l,e&&e.outcome===k)).join('')}</div></div>`;
+  if(at==='pay'&&e)return `<div class="res">${why}<div class="row"><span class="lbl">How it ended</span>${pill(word,'good')}<span class="muted">Saved</span></div>
+    ${e.outcome==='needs_part'?`<div class="muted">Add the part on <a href="../eod/">End of day</a> so the office can order it.</div>`:''}
+    <div class="lbl" id="p-${id}">Payment</div><div class="choices" role="group" aria-labelledby="p-${id}">${R.PAIDS.map(([k,l])=>btn('paid',k,l,e.paid===k)).join('')}</div></div>`;
+  return `<div class="res">${why}${other}<div class="row">${e?`<span class="lbl">How it ended</span>${pill(word,'good')}${e.outcome==='covered'?'':`<span class="muted">Payment: ${esc(R.PAID[e.paid]||'')}</span>`}<button type="button" data-a="resopen" data-job="${id}" data-v="end">Change</button>`
+    :`<button type="button" data-a="resopen" data-job="${id}" data-v="end">Say how it ended</button>`}</div></div>`;
 }
 const VISIT={'needs scheduling':['Needs scheduling','warn'],scheduled:['Scheduled','info'],'in progress':['In progress','good'],'complete unrated':['Done','good'],'complete rated':['Done','good']};
 const pill=(l,t)=>`<span class="pill ${t||''}">${esc(l)}</span>`;
@@ -159,7 +233,7 @@ function vEod(D){
   if(r&&r.status==='sent')return `<div class="eod"><b>End of day</b><span>${pill('Sent','good')} at ${esc(fmtTime(r.sent_at))}</span><span class="muted">Nothing more to do today.</span><a class="btn" href="../eod/">See the report</a></div>`;
   if(!n&&!r)return `<div class="eod"><b>End of day</b><span>${pill('Nothing to send')}</span><span class="muted">No visits today, so there is no report to fill in.</span><a class="btn" href="../eod/">Open End of day</a></div>`;
   const st=r?pill(late?'Started, late':'Started, not sent',late?'bad':'warn'):pill(late?'Not started, late':'Not started',late?'bad':'warn');
-  const what=r?`${Math.min(D.filled,n)} of ${n} job${n===1?'':'s'} filled in.`:`${n} job${n===1?'':'s'} to fill in.`;
+  const filled=D.jobs.filter(j=>D.ent[j.id]).length,what=r?`${filled} of ${n} job${n===1?'':'s'} filled in.`:`${n} job${n===1?'':'s'} to fill in.`;
   return `<div class="eod"><b>End of day</b><span>${st}</span><span class="muted">${what} ${late?'It was due at 6 pm. Send it now.':'Send it by 6 pm.'}</span>
     <a class="btn primary" href="../eod/">${r?'Finish End of day':'Start End of day'}</a></div>`;
 }
@@ -168,9 +242,11 @@ function vDay(){
   if(!D)return `<h3>Your day</h3><div class="panel"><div class="empty">Loading today's visits…</div></div>`;
   if(D.locked)return `<h3>Your day</h3>${Auth.codeForm("Today's visits show customer names.",'../',S.next)}`;
   if(D.err)return `<h3>Your day</h3><div class="notice">Today's visits could not be loaded: ${esc(D.err)}</div>`;
+  /* The visit that has started and has no answer yet is open, so it takes one tap before leaving. */
+  const first=(D.jobs.find(j=>!D.ent[j.id]&&new Date(j.scheduled_start)<=Date.now())||{}).id;
   const list=D.jobs.length?`<ul class="visits">${D.jobs.map(j=>{const s=VISIT[j.work_status]||[j.work_status||'Unknown',''];
       return `<li><a href="../jobs/#find=${encodeURIComponent(j.job_number||'')}"><span class="t">${esc(windowOf(j))}</span>
-        <span class="c"><b>${esc(j.customer_name||'Customer')}</b><span>${esc([j.city,j.job_type].filter(Boolean).join(' · '))}${j.job_number?' · #'+esc(j.job_number):''}</span></span>${pill(s[0],s[1])}</a></li>`}).join('')}</ul>`
+        <span class="c"><b>${esc(j.customer_name||'Customer')}</b><span>${esc([j.city,j.job_type].filter(Boolean).join(' · '))}${j.job_number?' · #'+esc(j.job_number):''}</span></span>${pill(s[0],s[1])}</a>${vResult(j,j.id===first)}</li>`}).join('')}</ul>`
     :`<div class="empty">No visits on your schedule today.</div>`;
   return `<h3>Your day</h3><div class="day"><div class="panel">${list}<div class="empty"><a href="../schedule/">See the full schedule</a></div></div><div class="panel">${vEod(D)}</div></div>`;
 }
@@ -214,12 +290,28 @@ function vTriage(){
     <a class="stat" href="../triage/#run"><b>Parts run</b><span>Open the list before anyone drives to the parts house</span></a></div>`;
 }
 
+/* For the office: how complete the answers are, and possible callbacks. The full count is on End of day, Daily summary. */
+async function loadCounts(){
+  S.counts=null;if(!office()||!coded())return;
+  const t=todayCT(),back=d=>{const x=new Date(t+'T12:00:00Z');x.setUTCDate(x.getUTCDate()-d);return x.toISOString().slice(0,10)};
+  const {data,error}=await VisitResults.counts(SB,back(7),back(1));if(error)return;      /* not switched on yet */
+  S.counts=data||[];render();
+}
+function vCounts(){
+  const C=S.counts;if(!C||!C.length)return '';
+  const last=C[C.length-1],left=C.reduce((a,c)=>a+c.visits-c.answered,0),cb=C.reduce((a,c)=>a+c.callbacks_to_confirm,0),day=new Date(last.work_date+'T12:00:00Z').toLocaleDateString('en-US',{timeZone:'UTC',weekday:'long'});
+  return `<h3>Visit results</h3><div class="grid">
+    ${stat(last.finished,`Jobs finished ${esc(day)}, with ${last.answered} of ${last.visits} visits answered`,'','../eod/#day='+last.work_date)}
+    ${stat(left,'Visits in the last 7 days with no answer','bad','../eod/#results')}
+    ${stat(cb,'Possible callbacks to confirm','warn','../eod/#results')}</div>`;
+}
+
 const stat=(n,label,tone,href)=>`<a class="stat ${n?tone||'':''}" href="${href}"><b>${n}</b><span>${label}</span></a>`;
 function vAttention(){
   const P=S.parts,n=f=>P.filter(f).length,mine=p=>p.requested_by===S.me.id;
   if(office()){
     const weekJobs=S.intakes.filter(i=>i.outcome==='job').length,weekLeads=S.intakes.filter(i=>i.outcome!=='job').length;
-    return vDay()+vTriage()+`<h3>Needs attention</h3><div class="grid">
+    return vDay()+vCounts()+vTriage()+`<h3>Needs attention</h3><div class="grid">
       ${stat(n(p=>p.status==='need_to_order'),'Parts waiting to be ordered','warn','../parts/')}
       ${stat(n(p=>['ordered','shipped'].includes(p.status)&&p.eta&&daysUntil(p.eta)<0),'Orders past their arrival date','bad','../parts/')}
       ${stat(n(p=>p.status==='backordered'),'Backordered with no ETA','bad','../parts/')}
@@ -264,6 +356,11 @@ function render(){
 
 document.addEventListener('click',async e=>{const el=e.target.closest('[data-a]');if(!el)return;
   if(el.dataset.a==='refresh')load();
+  if(el.dataset.a==='resopen'){openAt[el.dataset.job]=el.dataset.v||null;render()}
+  if(el.dataset.a==='res'){const {job,f,v,c}=el.dataset;el.disabled=true;
+    if(f==='why'){await changeWhy(job,v);el.disabled=false;return}
+    if(await answer(job,f==='outcome'&&v==='covered'?{outcome:v,covered_by:c,paid:'not_due'}:{[f]:v})){openAt[job]=f==='outcome'&&v!=='covered'?'pay':null}
+    render()}
   if(el.dataset.a==='signout'){await Auth.signOut()}});
 document.addEventListener('submit',async e=>{if(e.target.id!=='login')return;e.preventDefault();
   const msg=$('lgMsg');msg.textContent='Signing in…';
@@ -279,8 +376,10 @@ function demo(){
   S.parts=[{status:'received'},{status:'need_to_order',requested_by:'t1'},{status:'ordered',requested_by:'t1'},{status:'shipped',requested_by:'t1'}];
   const J=(n,h,name,city,type,st)=>({id:'j'+n,job_number:String(7700+n),scheduled_start:at(h),arrival_window:120,customer_name:name,city,job_type:type,work_status:st});
   S.day={jobs:/none=1/.test(q)?[]:[J(1,8,'Sample Customer A','Austin','Refrigerator repair','complete unrated'),J(2,10,'Sample Customer B','Round Rock','Washer diagnostic','in progress'),J(3,13,'Sample Customer C','Pflugerville','Dryer repair','scheduled')],
-    rep:/sent=1/.test(q)?{id:'r',status:'sent',sent_at:at(17,40)}:/started=1/.test(q)?{id:'r',status:'draft'}:null,filled:1};
+    rep:/sent=1/.test(q)?{id:'r',status:'sent',sent_at:at(17,40)}:/started=1/.test(q)?{id:'r',status:'draft'}:null,date:todayCT(),ent:/(sent|started)=1/.test(q)?{j1:{job_id:'j1',id:'e1',outcome:'fixed',paid:'yes'}}:{},co:{},lead:false,
+    why:{j1:{why:'first'},j2:{why:'part_install'},j3:{why:'callback',callback:'possible'}}};
   S.demoLate=/late=1/.test(q);
+  if(office())S.counts=[{work_date:new Date(Date.now()-864e5).toLocaleDateString('en-CA',{timeZone:TZ}),visits:8,answered:6,finished:3,callbacks_to_confirm:1}];
   S.tri={late:0,due:1,later:3,signoff:0,ask:1,pay:0};
   render();
 }

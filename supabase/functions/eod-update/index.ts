@@ -30,7 +30,7 @@ const NO_ANSWER = "No answer from Housecall Pro. Trying again is safe: it checks
 type Row = Record<string, unknown>;
 
 const OUTCOME: Record<string, string> = {
-  fixed: "Fixed", needs_part: "Needs a part", return_visit: "Needs a return visit", quote_given: "Quote given, customer deciding",
+  fixed: "Fixed", needs_part: "Needs a part", return_visit: "Needs a return visit", diagnosed: "Diagnostic only", quote_given: "Quote given, customer deciding",
   no_one_home: "No one home", declined: "Customer declined the repair", other: "Other",
 };
 const PAID: Record<string, string> = { yes: "Payment collected", no: "Payment NOT collected", not_due: "No payment due today" };
