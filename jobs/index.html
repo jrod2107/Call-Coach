@@ -101,6 +101,7 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="../config.js"></script>
 <script src="../auth.js"></script>
+<script src="../jobstatus.js"></script>
 <script>
 /* Jobs v1: a read-only view of Housecall Pro jobs copied into the site (tables jobs, job_private, access_log;
    see supabase/migrations/*jobs_mirror.sql and supabase/functions/jobs-sync). Nothing here writes to Housecall Pro.
@@ -125,10 +126,11 @@ const windowOf=j=>{if(!j.scheduled_start)return 'Not scheduled';const s=new Date
 const phone=p=>{const d=String(p||'').replace(/\D/g,'');return d.length===10?`(${d.slice(0,3)}) ${d.slice(3,6)}-${d.slice(6)}`:String(p||'')};
 
 const STATUS={'needs scheduling':['Needs scheduling','warn'],scheduled:['Scheduled','info'],'in progress':['In progress','good'],'complete unrated':['Complete','good'],'complete rated':['Complete','good'],'user canceled':['Cancelled','bad'],'pro canceled':['Cancelled','bad']};
-const stat=j=>{const s=STATUS[j.work_status]||[j.work_status||'Unknown',''];return pill(s[0],s[1])};
+/* The Hub's own status (jobstatus.js). Until it has loaded, or if it cannot be read, the Housecall Pro one shows. */
+const stat=j=>{const h=S.stBy[j.id];if(h)return JobStatus.pills(h)+(h.reason&&JobStatus.needsWork(h)?`<br><span class="muted">${esc(h.reason)}</span>`:'');const s=STATUS[j.work_status]||[j.work_status||'Unknown',''];return pill(s[0],s[1])};
 const closed=j=>/complete|cancel/.test(j.work_status||'');
 const TABS=[['day','Day'],['unscheduled','Not scheduled'],['cleanup','To clean up'],['find','Find a job']];
-const S={session:null,me:null,aal:null,next:null,mfa:null,jobs:[],stale:[],cleanF:'owed',partsBy:{},found:null,tab:'day',day:today(),q:'',loading:false,err:'',dlg:null,det:null,log:null,busy:''};
+const S={session:null,me:null,aal:null,next:null,mfa:null,jobs:[],stale:[],cleanF:'owed',partsBy:{},stBy:{},reasons:[],sform:false,found:null,tab:'day',day:today(),q:'',loading:false,err:'',dlg:null,det:null,log:null,busy:''};
 const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
 const allowed=()=>!!S.me&&['csr','admin','tech'].includes(S.me.role);
 const seesAll=()=>office()||(S.me&&S.me.role==='tech'&&S.me.senior);
@@ -162,6 +164,10 @@ const PART_OPEN=['need_to_order','ordered','backordered','shipped','ready_for_pi
 /* The clean-up list starts here. Older jobs are in the copy and searchable, but are left for a later pass.
    Housecall Pro changes to jobs from the last 60 days come over hourly; older ones need a re-import. */
 const CLEAN_FROM='2026-11-01';
+async function loadStatuses(rows){
+  const r=await JobStatus.list(SB,rows.map(j=>j.id));if(r.error)return;
+  (r.data||[]).forEach(s=>{S.stBy[s.job_id]=s});render();if(S.dlg&&S.dlg.type==='job'&&!S.sform)renderDlg();
+}
 async function loadExtras(){
   const past=new Date(Date.now()-36*36e5).toISOString(),old=new Date(Date.now()-30*864e5).toISOString();
   const [st,un,pt]=await Promise.all([
@@ -171,6 +177,8 @@ async function loadExtras(){
   S.stale=(st.data||[]).concat(un.data||[]);
   const by={};(pt.data||[]).forEach(x=>{const k=String(x.job_number||'').trim();if(k)(by[k]=by[k]||[]).push(x)});S.partsBy=by;
   render();
+  if(office()&&!S.reasons.length)S.reasons=await JobStatus.reasons(SB);
+  await loadStatuses(S.jobs.concat(S.stale));
 }
 /* The clean-up list is split by money, since that decides what to do with each job. */
 const CLEAN=[['owed','Balance still owed'],['paid','Paid, never marked finished'],['none','No charges on the job']];
@@ -195,14 +203,14 @@ async function find(){
   S.busy='find';render();
   const {data,error}=await SB.from('jobs').select('*').is('deleted_at',null).or(`job_number.ilike.%${safe}%,customer_name.ilike.%${safe}%,city.ilike.%${safe}%`).order('scheduled_start',{ascending:false,nullsFirst:false}).limit(60);
   S.busy='';if(error){toast(error.message,true);return}
-  S.found=data||[];render();
+  S.found=data||[];render();loadStatuses(S.found);
   if(S.openNum){const n=S.openNum;S.openNum='';const j=S.found.find(x=>String(x.job_number)===n);
     if(j)openJob(j.id);else toast('Job #'+n+' is not in the Hub yet. New jobs show up within about 10 minutes.',true)}
 }
 const job=id=>S.jobs.find(j=>j.id===id)||S.stale.find(j=>j.id===id)||(S.found||[]).find(j=>j.id===id);
 async function openJob(id){
   const j=job(id);if(!j)return;
-  S.dlg={type:'job',id};S.det={loading:true};renderDlg();
+  S.dlg={type:'job',id};S.det={loading:true};S.sform=false;renderDlg();
   const calls=[SB.rpc('job_details',{p_job:id}),
     j.job_number?SB.from('parts').select('tag,part_number,description,status,qty').eq('job_number',j.job_number).limit(50):Promise.resolve({data:[]})];
   if(office()&&j.job_number)calls.push(SB.from('work_orders').select('*').eq('hcp_job_number',j.job_number).limit(5));
@@ -295,12 +303,26 @@ function vMain(){
      <div class="panel">${S.found?rowsHtml(S.found,true):'<div class="empty">Search every job copied so far, including older ones.</div>'}</div>`}
   </div>`}
 
+/* The status on the opened job, and for the office the ways to change it. */
+function vStatus(j){
+  const s=S.stBy[j.id];if(!s)return '';
+  const b=(a,l)=>`<button data-a="answer" data-v="${a}">${l}</button>`;
+  return `<div><h3>Status</h3><p style="margin:6px 0">${JobStatus.pills(s)} ${JobStatus.parts(s)}</p>${JobStatus.detail(s)?`<p style="margin:6px 0">${JobStatus.detail(s)}</p>`:''}
+   ${s.next_visit?`<p class="muted" style="margin:6px 0">Next visit ${esc(JobStatus.when(s.next_visit))}</p>`:''}
+   ${!office()?'':S.sform?JobStatus.form(s,S.reasons):`<div class="row">${s.next_visit?(s.visit_answer==='confirmed'?b('cleared','Not confirmed after all'):b('confirmed','Customer confirmed')+(s.visit_answer?b('cleared','Take off mark'):b('asked_to_move','Asked to move it'))):s.status!=='cancelled'?'<button data-a="jsopen">Change status or reason</button>':''}</div>
+    ${s.next_visit?'<p class="muted" style="margin:6px 0 0;font-size:12px">A booked visit always shows as scheduled. To move or cancel it, change it in Housecall Pro.</p>':''}`}</div>`}
+async function saveStatus(id,run){
+  const r=await run();if(r.skip)return;
+  if(r.error){toast('The status was not saved: '+r.error.message,true);return}
+  S.sform=false;await loadStatuses([{id}]);renderDlg();
+}
 function dJob(j){
   const d=S.det||{},p=d.priv;
   const addr=p?[p.street,p.street2].filter(Boolean).join(', '):'';
   const full=p?[addr,j.city,[p.state,j.zip].filter(Boolean).join(' ')].filter(Boolean).join(', '):'';
-  return `<div class="dhead"><h2 class="mono">#${esc(j.job_number||'')}</h2>${stat(j)}<span class="grow"></span><button class="ghost small" data-a="close">Close</button></div>
+  return `<div class="dhead"><h2 class="mono">#${esc(j.job_number||'')}</h2>${S.stBy[j.id]?'':stat(j)}<span class="grow"></span><button class="ghost small" data-a="close">Close</button></div>
   <div class="dbody">
+   ${vStatus(j)}
    <dl class="kv">
     <dt>Customer</dt><dd><b>${esc(j.customer_name||'')}</b></dd>
     <dt>When</dt><dd>${j.scheduled_start?esc(fmtDay(dayKey(j.scheduled_start)))+', '+esc(windowOf(j)):'Not scheduled'}</dd>
@@ -324,7 +346,7 @@ function dJob(j){
    ${(d.wos||[]).length?`<div><h3>Work order</h3><ul class="hist" style="margin-top:6px">${d.wos.map(w=>`<li><span class="mono">${esc(w.ref||'')}</span> ${esc(w.source_name||w.source||'')} ${pill(String(w.status||''))}</li>`).join('')}</ul><p style="margin:6px 0 0"><a href="../workorders/">Open Work orders</a></p></div>`:''}
    ${!d.loading&&p&&(p.notes||[]).length?`<div><h3>Job notes</h3>${p.notes.map(n=>`<div class="note" style="margin-top:6px">${esc(n)}</div>`).join('')}</div>`:''}
   </div>
-  <div class="dfoot"><span class="muted" style="font-size:12px;align-self:center">Read-only copy</span><span class="grow"></span>
+  <div class="dfoot"><span class="muted" style="font-size:12px;align-self:center">Job details are a copy from Housecall Pro</span><span class="grow"></span>
    ${office()?`<a class="btn" style="text-decoration:none" href="https://pro.housecallpro.com/app/jobs/${encodeURIComponent(j.hcp_job_id)}" target="_blank" rel="noopener">Open in Housecall Pro</a>`:''}<button class="primary" data-a="close">Done</button></div>`}
 function dLog(){
   const L=S.log;
@@ -349,6 +371,10 @@ const A={
   cleanf:d=>{S.cleanF=d.k;render()},
   open:d=>openJob(d.id),
   close:()=>closeDlg(),
+  jsopen:()=>{S.sform=true;renderDlg();const f=document.querySelector('.jsform select');if(f)f.focus()},
+  jscancel:()=>{S.sform=false;renderDlg()},
+  jsclear:()=>{const id=S.dlg.id;return saveStatus(id,()=>JobStatus.clear(SB,id))},
+  answer:d=>{const id=S.dlg.id;return saveStatus(id,()=>JobStatus.answer(SB,id,S.stBy[id].next_visit,d.v))},
   enroll:()=>enroll(),
   signout:async()=>{await Auth.signOut()},
   sync:async()=>{if(S.busy)return;S.busy='sync';render();
@@ -368,6 +394,7 @@ document.addEventListener('click',e=>{const el=e.target.closest('[data-a]');if(!
 document.addEventListener('change',e=>{if(e.target.id==='dayPick'&&e.target.value){S.day=e.target.value;render()}});
 document.addEventListener('input',e=>{if(e.target.id==='q')S.q=e.target.value;if(e.target.id==='mfaCode')e.target.value=e.target.value.replace(/\D/g,'').slice(0,6)});
 document.addEventListener('submit',async e=>{e.preventDefault();
+  if(e.target.classList.contains('jsform')){await saveStatus(e.target.dataset.job,()=>JobStatus.save(SB,e.target));return}
   if(e.target.id==='findForm'){find();return}
   if(e.target.id==='mfa'){const c=$('mfaCode').value.trim();if(c.length!==6){$('mfaMsg').textContent='Type all 6 digits.';return}$('mfaMsg').textContent='Checking…';verify(c);return}
   if(e.target.id!=='login')return;

@@ -94,7 +94,7 @@ const fmtWhen=iso=>iso?new Date(iso).toLocaleString('en-US',{month:'short',day:'
 const ROLES=['admin','manager','partslead','csr','senior','tech','stock','pending'];
 const ROLE_NAME={admin:'Admin',manager:'Manager',partslead:'Parts lead (office)',csr:'Office (takes calls)',senior:'Senior technician',tech:'Technician',stock:'Stock helper',pending:'Waiting for access'};
 const roleKey=u=>u&&u.role==='csr'&&u.manager?'manager':u&&u.role==='csr'&&u.parts_lead?'partslead':u&&u.role==='tech'&&u.senior?'senior':(u&&u.role);
-const S={session:null,me:null,locs:[],team:[],procs:[],procEdit:null,partners:[],partnersOn:false,ptEdit:null,others:[],brands:[],col:null,mail:[],loading:false,err:'',pw:{busy:false,msg:'',ok:false},acct:{busy:false},recovery:false};
+const S={session:null,me:null,locs:[],team:[],procs:[],procEdit:null,partners:[],partnersOn:false,ptEdit:null,jsr:[],jsrOn:false,jsrEdit:null,others:[],brands:[],col:null,mail:[],loading:false,err:'',pw:{busy:false,msg:'',ok:false},acct:{busy:false},recovery:false};
 const admin=()=>!!S.me&&S.me.role==='admin';
 const office=()=>!!S.me&&['csr','admin'].includes(S.me.role);
 const mgr=()=>!!S.me&&(S.me.role==='admin'||(S.me.role==='csr'&&!!S.me.manager));
@@ -111,7 +111,7 @@ async function load(){
   S.loading=true;render();
   const since=new Date(Date.now()-90*864e5).toISOString(),week=new Date(Date.now()-7*864e5).toISOString();
   const none=Promise.resolve({data:[]});
-  const [locs,team,procs,others,brands,col,mail,partners]=await Promise.all([
+  const [locs,team,procs,others,brands,col,mail,partners,jsr]=await Promise.all([
     SB.from('stock_locations').select('id,name,kind,active').order('name'),
     admin()?SB.from('profiles').select('id,display_name,email,role,manager,senior,parts_lead').order('email'):none,
     office()?SB.from('work_order_source_processes').select('id,name,process,kind,other_names,senders,auto_import,regular,contact_name,contact_phone,contact_email,preapproved,updated_at,updated_by_name').order('name'):none,
@@ -119,11 +119,13 @@ async function load(){
     lead()?SB.from('intake_other_brands').select('brand,appliance,created_at').gte('created_at',since).limit(1000):none,
     admin()?SB.rpc('collector_status'):Promise.resolve({data:null}),
     admin()?SB.from('work_order_mail').select('outcome,mailbox,created_at').gte('created_at',week).limit(1000):none,
-    admin()?SB.from('referral_partners').select('*').order('name'):none]);
+    admin()?SB.from('referral_partners').select('*').order('name'):none,
+    mgr()?SB.from('job_status_reasons').select('id,status,key,label,active,sort').order('sort').order('label'):none]);
   S.loading=false;
   const bad=[locs,team,procs,others,brands,col,mail].find(r=>r&&r.error);S.err=bad?bad.error.message:'';
   S.locs=locs.data||[];S.team=team.data||[];S.procs=procs.data||[];S.others=others.data||[];S.brands=brands.data||[];S.col=col.data||null;S.mail=mail.data||[];
   S.partners=partners.data||[];S.partnersOn=!partners.error;   /* its own check: the list may not be set up yet */
+  S.jsr=jsr.data||[];S.jsrOn=!jsr.error;
   render();
 }
 
@@ -261,6 +263,21 @@ function vPartners(){
    <div class="row" style="margin-top:8px">${!ed?'<button data-a="ptadd">+ Add a partner</button>':''}
     <span class="muted">For installs we do not take on, such as custom work. Call intake offers only Approved partners. A partner can be Approved only when the license is checked, the insurance certificate is in, and two customer references and a test job are written down. Big-box installer networks are not used.</span></div>`;
 }
+/* Job status reasons (job_status_reasons): why a job is waiting. Managers and admins add, rename or turn them off.
+   The ones the Hub picks by itself can be renamed but not turned off, and none can be deleted, so old jobs keep theirs. */
+const JSR_GROUPS=[['reschedule','Needs a reschedule'],['waiting','Booked, waiting to schedule'],['follow_up','Follow up with customer']];
+function vReasons(){
+  if(!mgr())return'';
+  if(!S.jsrOn)return `<h3>Job status reasons</h3><p class="muted">This list is not set up yet.</p>`;
+  const ed=S.jsrEdit;
+  const form=(id,label)=>`<label class="fld" style="flex:1 1 220px"><span>Reason</span><input id="jsrLabel" maxlength="60" value="${esc(label||'')}"></label><button class="primary" data-a="jsrsave">${id?'Save reason':'Add reason'}</button><button data-a="jsrcancel">Cancel</button>`;
+  return `<h3>Job status reasons</h3><p class="muted" style="margin:4px 0 8px">What the office can pick from on To book and Jobs.</p>
+   ${JSR_GROUPS.map(([k,l])=>`<div class="panel" style="margin-bottom:10px"><table><thead><tr><th>${l}</th><th></th></tr></thead><tbody>
+    ${S.jsr.filter(r=>r.status===k).map(r=>ed&&ed.id===r.id?`<tr><td colspan="2"><div class="row" style="align-items:flex-end">${form(r.id,r.label)}</div></td></tr>`
+     :`<tr><td>${esc(r.label)}${r.active?'':' <span class="muted">(turned off)</span>'}${r.key?' <span class="muted">(the Hub also picks this one)</span>':''}</td>
+      <td class="narrow"><button data-a="jsredit" data-id="${r.id}">Rename</button>${r.key?'':` <button data-a="jsrflip" data-id="${r.id}">${r.active?'Turn off':'Turn on'}</button>`}</td></tr>`).join('')}
+    <tr><td colspan="2"><div class="row" style="align-items:flex-end">${ed&&!ed.id&&ed.status===k?form('',''):`<button data-a="jsradd" data-k="${k}">+ Add a reason</button>`}</div></td></tr></tbody></table></div>`).join('')}`;
+}
 function vCollector(){
   if(!admin())return'';
   const c=S.col||{};let last={};try{last=JSON.parse(c.last_run||'{}')}catch(e){}
@@ -308,8 +325,8 @@ function vSettings(){
   <div class="wrap">
    ${S.err?`<div class="notice">Some settings could not be loaded: ${esc(S.err)}</div>`:''}
    ${vAccount()}
-   ${company?`<h2 class="part">Company settings</h2><p class="muted" style="margin:4px 0 0">${admin()?'Only admins can change these, except the companies list, which managers can also edit.':mgr()?'You can edit the companies list. An admin changes the rest.':'You can see these. An admin changes them.'}</p>`:''}
-   ${vTeam()}${vProcs()}${vPartners()}${vCollector()}${vIntakeLists()}</div>`;
+   ${company?`<h2 class="part">Company settings</h2><p class="muted" style="margin:4px 0 0">${admin()?'Only admins can change these, except the companies list and the job status reasons, which managers can also edit.':mgr()?'You can edit the companies list and the job status reasons. An admin changes the rest.':'You can see these. An admin changes them.'}</p>`:''}
+   ${vTeam()}${vProcs()}${vPartners()}${vReasons()}${vCollector()}${vIntakeLists()}</div>`;
 }
 function vLogin(){return Auth.loginForm('City Appliance','<button type="button" data-a="forgot" style="border:0;background:none;color:var(--accent-text);padding:0;text-align:left">Forgot your password?</button>')}
 function vWaiting(){return `<div class="card"><h2>Waiting for access</h2>
@@ -365,6 +382,18 @@ const A={
     const r=await SB.from('work_order_source_processes').delete().eq('id',ed.id).select('id');
     if(r.error||!(r.data||[]).length){toast('It could not be removed'+(r.error?': '+r.error.message:'.'),true);return}
     S.procEdit=null;toast('Removed.');await load()},
+  jsradd:d=>{if(!mgr())return;S.jsrEdit={id:null,status:d.k};render();const n=$('jsrLabel');if(n)n.focus()},
+  jsredit:d=>{if(!mgr())return;S.jsrEdit={id:d.id};render();const n=$('jsrLabel');if(n)n.focus()},
+  jsrcancel:()=>{S.jsrEdit=null;render()},
+  jsrsave:async()=>{const ed=S.jsrEdit;if(!ed||!mgr())return;const label=$('jsrLabel').value.trim();
+    if(label.length<2){toast('Type the reason.',true);return}
+    const r=ed.id?await SB.from('job_status_reasons').update({label}).eq('id',ed.id).select('id'):await SB.from('job_status_reasons').insert({status:ed.status,label}).select('id');
+    if(r.error||!(r.data||[]).length){toast('It could not be saved'+(r.error?': '+(/duplicate/.test(r.error.message)?'that reason is already listed.':r.error.message):'.'),true);return}
+    S.jsrEdit=null;toast('Reason saved.');await load()},
+  jsrflip:async d=>{const x=S.jsr.find(r=>r.id===d.id);if(!x||!mgr())return;
+    const r=await SB.from('job_status_reasons').update({active:!x.active}).eq('id',x.id).select('id');
+    if(r.error||!(r.data||[]).length){toast('It could not be saved'+(r.error?': '+r.error.message:'.'),true);return}
+    toast(x.active?'Turned off. Jobs that already have this reason keep it.':'Turned on.');await load()},
   ptadd:()=>{if(!admin())return;S.ptEdit={id:null,status:'not_vetted'};render();const n=$('ptName');if(n)n.focus()},
   ptedit:d=>{const p=S.partners.find(x=>String(x.id)===d.id);if(!p||!admin())return;S.ptEdit=Object.assign({},p);render()},
   ptcancel:()=>{S.ptEdit=null;render()},
