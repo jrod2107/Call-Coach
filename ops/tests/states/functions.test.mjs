@@ -50,6 +50,18 @@ await suite('Server functions', async () => {
     ok('after three tries it is reported as unreadable and the rest goes on', (await m.orders()).length === 2 && (await m.log()).some((x) => x.outcome === 'error' && x.attempts === 3), await m.log());
   }
   {
+    // 12 pages waiting: the oldest email is on the last one. Newest first, one email a page.
+    const mails = Array.from({ length: 12 }, (_, i) => ({ id: `p${i}`, at: `2026-12-21T${String(i + 1).padStart(2, '0')}:00:00Z`, from: i ? 'Someone <x@else.test>' : undefined }));
+    const m = await mailbox({ mails }), serve = globalThis.fetch;
+    globalThis.fetch = async (i, init) => { const u = new URL(String(i.url || i)); if (!/\/messages$/.test(u.pathname) || !/gmail/.test(u.host)) return serve(i, init);
+      const at = Number(u.searchParams.get('pageToken') || 0); return Response.json({ messages: [{ id: mails[11 - at].id }], ...(at < 11 ? { nextPageToken: String(at + 1) } : {}) }); };
+    const r = await m.run(); ok('a long backlog is read from its oldest email, with none skipped', (await m.orders()).length === 1 && r.body.looked_at === 12, r.body);
+    globalThis.fetch = async (i, init) => { const u = new URL(String(i.url || i)); if (!/\/messages$/.test(u.pathname) || !/gmail/.test(u.host)) return serve(i, init); return Response.json({ messages: [{ id: 'p0' }], nextPageToken: 'again' }); };
+    const mark = async () => (await m.db.q(`select value from collector_config where key='watermark:google:hub@own.test'`))[0]?.value, before = await mark(), e = await m.run();
+    ok('a list too long to walk is reported and the reading position stays', /emails are waiting/.test((e.body.problems || [])[0] || '') && (await mark()) === before, e.body);
+    const last = JSON.parse((await m.db.q(`select value from collector_config where key='last_run'`))[0].value); ok('the last run names the Google inbox it watched', last.source === 'google' && last.watched[0] === 'hub@own.test', last);
+  }
+  {
     const m = await mailbox({ mails: [M('m1', 10, { subject: 'Work order 555' })], read: { source_ref: '555' } });
     await m.db.q(`insert into work_orders (source_name, source_ref, status) values ('Sample PM','555','cancelled')`);
     await m.run(); const o = await m.orders();

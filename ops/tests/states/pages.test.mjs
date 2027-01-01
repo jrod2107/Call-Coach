@@ -199,6 +199,17 @@ await suite('Pages', async () => {
       const d = await p.js(() => today()); ok(`${where}: noon on Dec 25 in Texas is Dec 25 for staff in Manila`, d === '2026-12-25', d); await p.close();
     }
   }
+
+  // ================= Settings: is the mail it watches still the mail we use? =================
+  {
+    const db = await freshDb(), ada = await db.person('Ada', 'admin');
+    const last = (x) => db.q(`insert into collector_config (key,value) values ('mailboxes','old@own.test'),('last_run',$1) on conflict (key) do update set value=excluded.value`, [JSON.stringify({ at: new Date().toISOString(), ok: true, problems: [], ...x })]);
+    const show = async () => { const p = await openPage(db, ada, 'settings/'); await p.until(() => /Inboxes it watches/.test(document.getElementById('app').textContent)); const t = await p.js(() => document.getElementById('app').textContent), e = p.errors; await p.close(); return e.length ? 'ERROR ' + e : t; };
+    await last({}); let t = await show();
+    ok('a week without one work order email is a warning', /No email from these senders in 7 days/.test(t) && /old@own\.test/.test(t) && /old Microsoft mail/.test(t), t.slice(-600));
+    await last({ source: 'google', watched: ['hub@own.test'] }); await db.q(`insert into work_order_mail (message_id,mailbox,outcome) values ('<1@x>','hub@own.test','ignored')`); t = await show();
+    ok('on Google it names the Google inbox, and no warning when mail is coming', /hub@own\.test/.test(t) && !/old@own\.test/.test(t) && /Google mail, read only/.test(t) && !/No email from these senders/.test(t), t.slice(-600));
+  }
   await closeBrowser();
 });
 await closeBrowser();

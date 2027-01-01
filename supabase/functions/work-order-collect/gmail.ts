@@ -95,16 +95,18 @@ export function realSender(hs: GHeader[], ownDomain: string): { name: string; ad
   return from;
 }
 
+const MAX_PAGES = 100;   // of 100 emails each
 // Mail that arrived after "since", oldest first. Only the envelope of each: who, when, subject.
 export async function listSince(token: string, box: string, sinceIso: string, ownDomain: string, max = 60): Promise<{ msgs: GMeta[]; more: boolean }> {
   const after = Math.floor(new Date(sinceIso).getTime() / 1000);
   const ids: string[] = []; let page = ""; let more = false;
-  // Gmail lists newest first, so walk every page to find the oldest. Capped: a long backlog is worked through over several runs.
-  for (let i = 0; i < 10; i++) {
+  // Gmail lists newest first, so walk every page to find the oldest. Stopping early would skip the oldest for good,
+  // so a list too long to walk is a problem to report, never a reason to carry on.
+  for (let i = 0; ; i++) {
+    if (i === MAX_PAGES) throw new Error(`More than ${MAX_PAGES * 100} emails are waiting. Nothing was skipped. Set a later start date.`);
     const j = await gmail(token, `${enc(box)}/messages?q=${enc(`after:${after} -in:sent -in:draft -in:chats`)}&maxResults=100${page ? `&pageToken=${enc(page)}` : ""}`);
     for (const m of ((j.messages as { id: string }[]) || [])) ids.push(m.id);
     page = String(j.nextPageToken || ""); if (!page) break;
-    if (i === 9) more = true;
   }
   const oldest = ids.reverse().slice(0, max);          // the list came newest first
   if (ids.length > max) more = true;
