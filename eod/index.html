@@ -54,6 +54,16 @@ textarea{resize:vertical;min-height:64px}
 #toast{position:fixed;left:50%;transform:translateX(-50%);bottom:76px;background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:var(--r);max-width:min(92vw,560px);z-index:90}
 #toast.bad{background:var(--bad);color:#fff}
 @media (max-width:860px){.sendbar{bottom:calc(60px + env(safe-area-inset-bottom,0px))}#toast{bottom:170px}}
+.sub{font-size:16px;margin:22px 0 4px}
+#results p{margin:6px 0}
+.tablewrap{background:var(--surface);border:1px solid var(--line);border-radius:var(--r)}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+caption{text-align:left;padding:10px 12px;font-size:13px;color:var(--muted)}
+thead th{text-align:left;vertical-align:bottom;padding:8px 10px}
+tbody th{text-align:left;background:none;font-size:14px;white-space:nowrap}
+tbody th,tbody td{padding:9px 10px;border-top:1px solid var(--line)}
+@media (max-width:640px){thead{display:none}tbody tr{display:block;border-top:1px solid var(--line);padding:8px 12px}tbody th,tbody td{display:flex;justify-content:space-between;gap:10px;border:0;padding:3px 0}
+  tbody td::before{content:attr(data-l);color:var(--muted)}}
 @media print{.tabs,.sendbar,#toast{display:none!important}}
 </style>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -68,6 +78,7 @@ textarea{resize:vertical;min-height:64px}
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="../config.js"></script>
 <script src="../auth.js"></script>
+<script src="../visitresults.js"></script>
 <script>
 /* End of day: each technician sums up the day's jobs before logging off.
 
@@ -98,10 +109,8 @@ function dayStart(d){const [y,m,dd]=d.split('-').map(Number);
   return new Date(Date.UTC(y,m-1,dd,6)).toISOString()}
 const nextDay=d=>{const t=new Date(d+'T12:00:00Z');t.setUTCDate(t.getUTCDate()+1);return t.toISOString().slice(0,10)};
 
-const OUTCOMES=[['fixed','Done, nothing needed'],['needs_part','Needs a part'],['return_visit','Needs a return visit'],['quote_given','Quote given, customer deciding'],['no_one_home','No one home'],['declined','Customer declined'],['other','Other']];
-const OUT=Object.fromEntries(OUTCOMES);OUT.covered='Covered by another technician';
-const PAIDS=[['yes','Collected'],['no','Not collected'],['not_due','Nothing due today']];
-const PAID=Object.fromEntries(PAIDS);
+const {OUTCOMES,PAIDS,PAID}=VisitResults;
+const OUT={...VisitResults.OUT,covered:'Covered by another technician'};
 const WORK={'needs scheduling':'Needs scheduling',scheduled:'Scheduled','in progress':'In progress','complete unrated':'Finished','complete rated':'Finished','user canceled':'Canceled','pro canceled':'Canceled'};
 const workWord=s=>WORK[s]||s||'Unknown';
 const needsOffice=e=>!!String(e.close_out||'').trim()||(e.outcome!=='covered'&&(e.paid==='no'||['needs_part','return_visit','quote_given','no_one_home'].includes(e.outcome)));
@@ -204,7 +213,43 @@ async function loadSummary(){
   const ids=(r.data||[]).map(x=>x.id);
   let ents=[],upds=[];if(ids.length){const e=await SB.from('eod_job_entries').select('*').in('report_id',ids);if(e.error)throw e.error;ents=e.data||[];
     const u=await SB.from('eod_job_updates').select('*').in('report_id',ids).order('created_at');if(u.error)throw u.error;upds=u.data||[]}
-  S.sum={jobs,reps:r.data||[],ents,upds};
+  /* The day's numbers, the week up to that day, and every visit that still needs something. */
+  const from=new Date(S.date+'T12:00:00Z');from.setUTCDate(from.getUTCDate()-6);const f=from.toISOString().slice(0,10);
+  const [c,v]=await Promise.all([VisitResults.counts(SB,f,S.date),VisitResults.list(SB,f,S.date)]);
+  S.sum={jobs,reps:r.data||[],ents,upds,counts:c.error?null:c.data||[],visits:v.error?[]:v.data||[]};
+}
+/* A correction by the office: the database checks who may do it. */
+async function fixVisit(job,day,call,done){
+  if(S.fixing)return;S.fixing=true;
+  try{
+    if(DEMO)done(S.sum.visits.find(x=>x.job_id===job&&x.work_date===day));
+    else{const {error}=await call();if(error)throw error;await loadSummary()}
+    toast('Saved.');
+  }catch(e){toast('Not saved: '+(e.message||e),true)}
+  S.fixing=false;keepRender();
+}
+/* The day in numbers. Every number comes from visits that have an answer, so how many that is stands first. */
+function vCounts(){
+  const C=S.sum.counts;if(!C)return '';
+  const zero={visits:0,answered:0,finished:0,part_installs:0,callbacks:0,callbacks_to_confirm:0,first_needs_trip:0,diagnostic_only:0,no_one_home:0,other_answers:0},d=C.find(c=>c.work_date===S.date)||zero;
+  const COLS=[['finished','Jobs finished'],['part_installs','Part installs'],['callbacks','Callbacks'],['first_needs_trip','First visits that need another trip'],['diagnostic_only','Diagnostic only'],['no_one_home','No one home']];
+  const day=x=>new Date(x+'T12:00:00Z').toLocaleDateString('en-US',{timeZone:'UTC',weekday:'short',month:'short',day:'numeric'});
+  const whole=c=>c.answered===c.visits?pill('All answered','good'):pill(`${c.answered} of ${c.visits} answered`,'warn');
+  const todo=S.sum.visits.filter(v=>v.due&&!v.outcome),cb=S.sum.visits.filter(v=>v.callback==='possible');
+  const head=v=>`<div><b>#${esc(v.job_number||'')}</b> ${esc(v.customer_name||'')} <span class="muted">${esc([day(v.work_date),(v.tech_names||[]).join(', '),v.description].filter(Boolean).join(' · '))}</span></div>`;
+  const key=v=>`data-job="${esc(v.job_id)}" data-day="${esc(v.work_date)}"`;
+  return `<section id="results"><h2 class="sub">Visit results</h2>
+    ${d.visits?`<p>${whole(d)} <span class="muted">${d.visits} visit${d.visits===1?'':'s'} on ${esc(day(S.date))}. The numbers count answered visits only.</span></p>
+    <div class="stats">${COLS.map(([k,l])=>`<div class="stat"><b>${d[k]}</b>${esc(l)}</div>`).join('')}</div>
+    ${d.callbacks_to_confirm||d.other_answers?`<p class="muted">${[d.callbacks_to_confirm?`${d.callbacks_to_confirm} possible callback${d.callbacks_to_confirm===1?'':'s'} not confirmed yet`:'',d.other_answers?`${d.other_answers} answered "Other"`:''].filter(Boolean).join('. ')}.</p>`:''}`:`<p class="muted">No visits on ${esc(day(S.date))}.</p>`}
+    ${C.length?`<div class="tablewrap"><table><caption>The 7 days up to ${esc(day(S.date))}</caption><thead><tr><th scope="col">Day</th><th scope="col">Visits</th>${COLS.map(([,l])=>`<th scope="col">${esc(l)}</th>`).join('')}</tr></thead>
+      <tbody>${C.map(c=>`<tr><th scope="row"><a href="#" data-a="day" data-d="${esc(c.work_date)}">${esc(day(c.work_date))}</a></th><td data-l="Visits"><span>${c.visits} ${c.answered===c.visits?'':`<span class="muted">(${c.answered} answered)</span>`}</span></td>${COLS.map(([k,l])=>`<td data-l="${esc(l)}">${c[k]}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:''}
+    ${todo.length?`<h2 class="sub">No answer yet (${todo.length})</h2><p class="muted">Ask the technician, then pick what they say. If they fill it in themselves later, their answer is used.</p>
+      <div class="tech">${todo.map(v=>`<div class="line"><div class="main">${head(v)}
+        <label class="fld" style="max-width:320px"><span>How did it end?</span><select data-fix="outcome" ${key(v)}><option value="">Pick one</option>${OUTCOMES.map(([k,l])=>`<option value="${k}">${esc(l)}</option>`).join('')}</select></label></div></div>`).join('')}</div>`:''}
+    ${cb.length?`<h2 class="sub">Possible callbacks (${cb.length})</h2><p class="muted">A callback is the same appliance with the same problem within 90 days of our repair.</p>
+      <div class="tech">${cb.map(v=>`<div class="line"><div class="main">${head(v)}${S.me.role==='admin'?`<div class="choices"><button type="button" data-a="cb" data-v="1" ${key(v)}>Yes, a callback</button><button type="button" data-a="cb" data-v="" ${key(v)}>No, not a callback</button></div>`:`<div>${pill('Waiting for an admin to confirm','warn')}</div>`}</div></div>`).join('')}</div>`:''}
+  </section>`;
 }
 
 /* ---------- saving (as you go) ---------- */
@@ -444,7 +489,7 @@ function vSummary(){
         </div></div>`}).join('')}
       ${rs.filter(r=>r.day_note).map(r=>`<div class="line"><div class="main"><span class="muted">About the day</span><div class="txt">${esc(r.day_note)}</div></div></div>`).join('')}
     </div>`};
-  return `<div class="stats">${stat(jobs.length,'jobs on the schedule')}${stat(notSent,'technicians not sent yet')}
+  return `${vCounts()}<h2 class="sub">Reports</h2><div class="stats">${stat(jobs.length,'jobs on the schedule')}${stat(notSent,'technicians not sent yet')}
     ${stat(flagged.length,'jobs need the office')}${stat(open.length,'not marked finished in Housecall Pro')}${stat(money(owed.reduce((a,j)=>a+j.balance_cents,0)),'balances owed')}</div>
     ${Object.entries(techs).sort().map(techBlock).join('')||`<div class="notice">No jobs on the schedule for ${esc(dayLabel(S.date))}.</div>`}`;
 }
@@ -487,9 +532,16 @@ document.addEventListener('click',async e=>{const el=e.target.closest('[data-a]'
     if(a==='updsend')sendUpdate(job);
     if(a==='updretry')sendUpdate(job,el.dataset.u)}
   if(a==='goto'){e.preventDefault();const t=document.querySelector(`[data-job="${el.dataset.id}"]`);if(t)t.scrollIntoView({behavior:'smooth',block:'center'})}
+  if(a==='day'){e.preventDefault();S.date=el.dataset.d;if(DEMO)render();else load()}
+  if(a==='cb'){const {job,day,v}=el.dataset;fixVisit(job,day,()=>VisitResults.confirm(SB,job,day,!!v),x=>{x.callback=v?'yes':'no';if(!v)x.why='first';
+    const c=S.sum.counts.find(c=>c.work_date===day);c.callbacks_to_confirm--;if(v)c.callbacks++})}
   if(a==='signout')await Auth.signOut();
 });
 document.addEventListener('change',e=>{
+  if(e.target.dataset&&e.target.dataset.fix){const {job,day}=e.target.dataset,o=e.target.value;if(!o)return;
+    fixVisit(job,day,()=>VisitResults.setOutcome(SB,job,day,o),x=>{x.outcome=o;const c=S.sum.counts.find(c=>c.work_date===day);c.answered++;
+      const k={fixed:'finished',diagnosed:'diagnostic_only',quote_given:'diagnostic_only',declined:'diagnostic_only',no_one_home:'no_one_home',other:'other_answers'}[o];if(k)c[k]++;else if(x.why==='first')c.first_needs_trip++;
+      if(x.why==='part_install'&&o!=='no_one_home')c.part_installs++});return}
   if(e.target.id==='day'&&e.target.value){S.date=e.target.value;S.result=null;if(DEMO)demo();else load();return}
   if(e.target.id==='dayNote'){saveDayNote(e.target.value);return}
   const f=e.target.dataset&&e.target.dataset.f,j=e.target.closest&&e.target.closest('[data-job]');
@@ -506,7 +558,7 @@ document.addEventListener('submit',async e=>{if(e.target.id!=='login')return;e.p
 function demo(){
   const at=h=>{const t=new Date(dayStart(S.date));t.setUTCHours(t.getUTCHours()+h);return t.toISOString()};
   const J=(n,h,name,city,type,desc,tech,st,bal)=>({id:'j'+n,hcp_job_id:'h'+n,job_number:String(7700+n),scheduled_start:at(h),customer_name:name,city,job_type:type,description:desc,tech_names:[tech],work_status:st||'scheduled',balance_cents:bal||0});
-  S.me=DEMO_ROLE==='office'?{id:'m',display_name:'Demo Manager',email:'demo@example.com',role:'csr',manager:true,hcp_employee_id:null}
+  S.me=DEMO_ROLE==='office'?{id:'m',display_name:'Demo Admin',email:'demo@example.com',role:'admin' ,hcp_employee_id:null}
     :{id:'t1',display_name:'Tech One',email:'tech@example.com',role:'tech',hcp_employee_id:'pro_1'};
   S.aal='aal2';S.tab=office()?'sum':'mine';
   const all=[J(1,9,'Sample Customer A','Kyle','Refrigerator','Not cooling','Tech One','complete unrated'),
@@ -520,6 +572,11 @@ function demo(){
       ents:[{report_id:'r1',job_id:'j1',outcome:'fixed',paid:'yes',note:'Replaced defrost heater. Tested 20 minutes.',close_out:''},
         {report_id:'r1',job_id:'j2',outcome:'needs_part',paid:'no',note:'Heating element open. Customer wants to pay when we return.',close_out:'Order element WP3387747 and book return.',hcp_note_status:'sent'},
         {report_id:'r1',job_id:'j3',outcome:'quote_given',paid:'yes',note:'Quoted pump replacement.',close_out:'Call back Thursday for answer.'}]};
+    const back=n=>{const t=new Date(S.date+'T12:00:00Z');t.setUTCDate(t.getUTCDate()-n);return t.toISOString().slice(0,10)};
+    const C=(n,...v)=>Object.fromEntries([['work_date',back(n)],...['visits','answered','finished','part_installs','callbacks','callbacks_to_confirm','first_needs_trip','diagnostic_only','no_one_home','other_answers'].map((k,i)=>[k,v[i]])]);
+    S.sum.counts=[C(3,7,7,3,2,1,0,2,1,1,0),C(2,8,8,4,3,0,0,2,2,0,0),C(1,6,5,2,1,0,1,1,1,1,0),C(0,5,3,1,0,0,0,1,1,0,0)];
+    const V=(n,i,why,o,cb)=>{const j=all[i];return {work_date:back(n),job_id:j.id+'-'+n,job_number:j.job_number,customer_name:j.customer_name,description:j.job_type+', '+j.description.toLowerCase(),tech_names:j.tech_names,due:true,why,callback:cb||null,outcome:o}};
+    S.sum.visits=[V(1,0,'callback','needs_part','possible'),V(1,4,'first',null),V(0,3,'part_install',null),V(0,4,'first',null)];
   }else{S.parts=[{id:'p1',tag:'P01101',job_number:'7702',part_number:'WP3387747',description:'Heating element',qty:1,status:'need_to_order'}];S.jobs=all.filter(j=>j.tech_names[0]==='Tech One');S.rep=null;S.ent={j1:{job_id:'j1',id:'e1',outcome:'fixed',paid:'yes',note:'Replaced defrost heater.',close_out:''}};S.rep={id:'demo-r',status:'draft',work_date:S.date,day_note:''};
     S.co={j3:[{job_id:'j3',profile_id:'L',name:'Lead Tech',lead_tech:true,outcome:'quote_given',paid:'yes',note:'Quoted pump replacement. Customer calling back Thursday.',close_out:'',covered_by:null,report_status:'draft'}]}}
   render();
@@ -527,6 +584,7 @@ function demo(){
 
 async function start(){
   render();
+  const h=(location.hash.match(/day=(\d{4}-\d\d-\d\d)/)||[])[1];if(h&&h<=todayCT())S.date=h;
   if(S.session&&allowed()&&S.aal==='aal2'){S.tab=office()?'sum':'mine';load()}
 }
 (async function boot(){

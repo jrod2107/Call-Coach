@@ -32,7 +32,7 @@ This file is public (the repository is public). Never put secrets, customer deta
 - Static pages on GitHub Pages, one folder per tool: `home`, `intake`, `tobook`, `schedule`, `jobs`, `eod`,
   `triage`, `workorders`, `pricing`, `zones`, `parts`, `stock`, `settings`. The call coach is the root `index.html`.
 - Shared files at the root: `config.js` (settings), `shell.js` (the menu), `app.css` (the look), `auth.js` (sign-in,
-  the staff profile and the two-step check, used by every signed-in page), `jobstatus.js` (job status names and form), `gate.js` (the sign-in screen for pages
+  the staff profile and the two-step check, used by every signed-in page), `jobstatus.js` (job status names and form), `visitresults.js` (the words for how a visit ended and why we went), `gate.js` (the sign-in screen for pages
   whose content is kept in the database, not on the web host).
 - Supabase project "CA-Hub" (it was first named "Call-Coach-CA"): database, sign-in, server functions (`supabase/functions`), scheduled jobs.
   Every database change is also saved as a file in `supabase/migrations`.
@@ -77,6 +77,10 @@ This file is public (the repository is public). Never put secrets, customer deta
   `visit_confirmations` holds one answer per visit time, so a moved visit must be confirmed again. Reasons live in
   `job_status_reasons`; managers edit them in Settings. Names and looks are in `jobstatus.js`, shared by To book and
   Jobs. Nothing is written back to Housecall Pro. Tests: `ops/tests/states`.
+- Visit results: each visit has two facts, how it ended (the End of day answer, which a technician can tap on the visit on Home) and why
+  we went (worked out by the database function `visit_results`; corrections are in `visit_facts`). `daily_visit_counts` adds up
+  the day for End of day, Daily summary, and counts answers from drafts too. Only an admin confirms a callback. The words are in
+  `visitresults.js`. Housecall Pro's Job type is not used for results. Tests: `ops/tests/states`.
 - Install prices: the list the office may quote lives in `install_prices` (set price, custom with no set price, or
   not offered; supplies are estimates) with the travel and custom-work rules on `pricing_settings`. Everyone on Job
   pricing can read it under "Install prices"; admins edit it under Prices. The prices are typed in, never put in the
