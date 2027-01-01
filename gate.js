@@ -38,8 +38,9 @@
   gate.querySelector('h1').textContent=title;
   if(D.settings)gate.querySelector('#gate-forgot').href=D.settings;
   document.body.appendChild(gate);
-  const form=gate.querySelector('form'),msg=gate.querySelector('#gate-msg'),$=id=>gate.querySelector('#'+id);
-  const say=t=>{msg.textContent=t},lock=on=>form.querySelectorAll('input,button').forEach(e=>{e.disabled=on});
+  const form=gate.querySelector('form'),$=id=>gate.querySelector('#'+id);
+  const say=t=>{const m=$('gate-msg');if(m)m.textContent=t}   /* the code step draws its own message line */
+  const lock=on=>form.querySelectorAll('input,button').forEach(e=>{e.disabled=on});
   if(!slug||!window.supabase||!CFG.supabaseUrl){say('Setup problem: the sign-in could not load. Reload the page.');lock(true);return}
   const sb=window.supabase.createClient(CFG.supabaseUrl,CFG.supabaseAnonKey,D.detect==='0'?{auth:{detectSessionInUrl:false}}:undefined);
   const cached=()=>{try{const c=JSON.parse(localStorage.getItem(KEY)||'null');return c&&typeof c.html==='string'?c:null}catch(e){return null}};
@@ -114,7 +115,9 @@
     if(res.error){
       /* Could not reach the database. A device that has opened this page before, and is still signed in, keeps working. */
       const c=cached();if(c){show(c.html);return}
-      opening=false;lock(false);say('Could not load the page. Check your connection and try again.');return}
+      /* The sign-in is done, so only this step is offered again. */
+      form.onsubmit=null;form.innerHTML='<h1></h1><p>Could not load the page. Check your connection and try again.</p><button type="button" id="gate-again">Try again</button><div id="gate-msg" role="status"></div>';
+      form.querySelector('h1').textContent=title;opening=false;$('gate-again').addEventListener('click',open);return}
     if(!res.data||!res.data.html){
       try{localStorage.removeItem(KEY)}catch(e){}
       form.innerHTML='<h1></h1><p>This account does not have access to this page. Ask Jake to set your role.</p><button type="button" id="gate-out">Sign out</button>';

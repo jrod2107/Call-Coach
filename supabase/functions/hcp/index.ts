@@ -92,6 +92,69 @@ async function jobTags(jobId: unknown, names: unknown, remove: boolean) {
   return failed.length ? { status: 502, body: { error: "Some tags did not save: " + failed.join(", ") } } : { status: 200, body: { ok: true } };
 }
 
+/* ---------- making a job, once ----------
+   Two people, a double press, or a retry after a lost answer must not make the same job twice. Each request is noted in
+   hcp_job_requests under a fingerprint of its contents (no customer details are kept):
+     asking   being made now
+     made     here is the job; the same request within 15 minutes gets that job back
+     unknown  Housecall Pro never answered, so the next try first looks among the customer's jobs
+   job_fields is left out of the fingerprint because the intake page retries without it. See docs/state-machines.md. */
+type Req = { key: string; state: string; hcp_job_id: string | null; asked_at: string };
+type Job = Record<string, unknown>;
+const ordered = (v: unknown): unknown => Array.isArray(v) ? v.map(ordered)
+  : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, ordered((v as Job)[k])])) : v;
+async function requests(query: string, method: string, body?: unknown): Promise<Req[]> {
+  const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+  const r = await fetch(`${Deno.env.get("SUPABASE_URL")}/rest/v1/hcp_job_requests${query}`, {
+    method, headers: { Authorization: `Bearer ${key}`, apikey: key, "Content-Type": "application/json", Prefer: "return=representation,resolution=ignore-duplicates" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (r.status >= 300) throw new Error(`job requests ${r.status}`);
+  return await r.json();
+}
+const squash = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim();
+async function makeJob(job: Job) {
+  const { job_fields: _fields, ...same } = job;
+  const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(ordered(same)))));
+  const key = [...sum].map((b) => b.toString(16).padStart(2, "0")).join(""), mine = `?key=eq.${key}`;
+  const say = (status: number, error: string) => ({ status, body: { error } });
+  const BUSY = "This job is being made right now. Wait a minute, then try again.";
+  const LOST = "Housecall Pro did not answer, so the job may have been made. Try again: the Hub looks for it first.";
+  const asked = new Date().toISOString();
+  try {
+    if (!(await requests("", "POST", { key, state: "asking", asked_at: asked })).length) {
+      const [was] = await requests(mine, "GET");
+      if (!was) return say(409, BUSY);
+      const age = Date.now() - Date.parse(was.asked_at);
+      if (was.state === "made" && age < 15 * 60_000) {
+        const r = await hcp(`/jobs/${id(was.hcp_job_id)}`);
+        if (r.status !== 404) return r;                    // 404: deleted since, so make a new one
+      }
+      if (was.state === "asking" && age < 60_000) return say(409, BUSY);
+      const took = await requests(`${mine}&state=eq.${was.state}&asked_at=eq.${encodeURIComponent(was.asked_at)}`, "PATCH", { state: "asking", hcp_job_id: null, asked_at: asked });
+      if (!took.length) return say(409, BUSY);
+      if (was.state !== "made") {
+        const back = () => requests(mine, "PATCH", { state: "unknown", asked_at: was.asked_at });
+        const r = await hcp(`/jobs?customer_id=${id(job.customer_id)}&page_size=20&sort_by=created_at&sort_direction=desc`, { signal: AbortSignal.timeout(20_000) }).catch(() => null);
+        const list = r && r.status === 200 && (r.body as { jobs?: Job[] })?.jobs;
+        if (!list) { await back(); return say(502, LOST); }
+        const near = list.filter((j) => Math.abs(Date.parse(String(j.created_at)) - Date.parse(was.asked_at)) < 2 * 60_000);
+        const notes = (j: Job) => (Array.isArray(j.notes) ? j.notes : []).map((n) => squash(n && typeof n === "object" ? (n as Job).content : n)).filter(Boolean);
+        const found = near.find((j) => squash(job.notes) && notes(j).includes(squash(job.notes))) || near.find((j) => !notes(j).length || !squash(job.notes));
+        if (found) { await requests(mine, "PATCH", { state: "made", hcp_job_id: String(found.id) }).catch(() => {}); return { status: 200, body: found }; }
+      }
+    }
+  } catch (e) { console.error("job_create", (e as Error).message); return say(503, "The job was not made. Try again in a minute."); }
+
+  const r = await hcp("/jobs", { method: "POST", body: JSON.stringify(job), signal: AbortSignal.timeout(45_000) }).catch(() => null);
+  const made = r && r.status < 300 ? String((r.body as Job)?.id || "") : "";
+  // Should one of these not save, the row stays "asking", and a try after a minute looks for the job first.
+  if (made) await requests(mine, "PATCH", { state: "made", hcp_job_id: made }).catch(() => {});
+  else if (r && r.status >= 400 && r.status < 500) await requests(mine, "DELETE").catch(() => {});
+  else await requests(mine, "PATCH", { state: "unknown" }).catch(() => {});
+  return r && (made || r.status >= 400 && r.status < 500) ? r : say(502, LOST);
+}
+
 /* ---------- staff check ----------
    verify_jwt alone lets the site's public (publishable) key through, so check
    here that the caller is a signed-in user whose profile role is csr or admin.
@@ -176,7 +239,7 @@ Deno.serve(async (req: Request) => {
       out = await hcp(`/customers/${id(payload.customer_id)}/addresses`, { method: "POST", body: JSON.stringify(payload.address || {}) });
       break;
     case "job_create":
-      out = await hcp("/jobs", { method: "POST", body: JSON.stringify(payload.job || {}) });
+      out = await makeJob((payload.job || {}) as Job);
       break;
     case "job_note":
       out = await hcp(`/jobs/${id(payload.job_id)}/notes`, { method: "POST", body: JSON.stringify({ content: String(payload.content || "") }) });

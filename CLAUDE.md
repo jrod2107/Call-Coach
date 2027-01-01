@@ -49,8 +49,11 @@ This file is public (the repository is public). Never put secrets, customer deta
   to a company by name or other names and checked against the zone map (`work_orders.zone_check`): manufacturer
   warranty jobs only inside the "Manufacturer warranty area", others anywhere in the "Full Service Area".
 - Housecall Pro is still the source of truth for jobs and customers. The Jobs page is a read-only copy,
-  refreshed every 10 minutes (hourly for the last 60 days). The only write-back is the End of day report: it adds
-  each technician's job notes to the job in Housecall Pro (server function `eod-send`). Nothing else writes back yet.
+  refreshed every 10 minutes (hourly for the last 60 days). The only automatic write-back is the End of day report: it
+  adds each technician's job notes to the job in Housecall Pro (`eod-send`, `eod-update`). Office staff also create and
+  change customers, jobs, notes and tags there from Call intake and Work orders (server function `hcp`).
+- States and moves (work orders, parts, stock, jobs, End of day, triage) are in `docs/state-machines.md`. A change to a
+  status, a move or a retry changes that file and a test in `ops/tests/states` in the same pull request.
 - A job can have several visits. Housecall Pro gives each job one schedule from its first visit to the end of its
   last, so the sync also keeps every visit in `job_visits` (read through the view `job_visit_list`, one row per visit,
   same access rules as jobs). Schedule, Tech Home and End of day read visits; pages that need "when is this job"

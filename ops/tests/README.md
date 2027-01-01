@@ -13,13 +13,14 @@ node ops/tests/work-order-collect.e2e.mjs      # the whole collector: reader dow
 
 Run them after any change to `work-order-collect`.
 
-# Checks for the job statuses
+# Checks for states and moves
 
-These build a throwaway database from `supabase/migrations` and open the real pages against it, signed in as made-up
-staff. They need Postgres 14 to 17 on the computer and never touch the live project. Run them from a folder that has the packages:
+`states/` runs the real database rules, server functions and pages against a throwaway database and pretend outside
+services, signed in as made-up staff. They never touch the live project. What they protect is in
+`docs/state-machines.md`. The first lines of `states/run.mjs` say what must be installed.
 
 ```
-npm i pg esbuild playwright @supabase/supabase-js@2.45.4
-node <this repository>/ops/tests/states/job-statuses.test.mjs         # what status each job gets, and who may change what
-node <this repository>/ops/tests/states/job-statuses-pages.test.mjs   # To book, Jobs and Settings
+node ops/tests/states/run.mjs                # everything, under a minute
+node ops/tests/states/run.mjs eod            # one file
+node ops/tests/states/run.mjs job-statuses   # what status each job gets, who may change what, and its pages
 ```

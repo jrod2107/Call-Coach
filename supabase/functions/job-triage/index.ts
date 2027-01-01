@@ -17,6 +17,10 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 // Spending limit: triage_settings.daily_limit answers a day across everyone; the scheduler drafts at most
 // AUTO_BATCH jobs a run and only for jobs in the next AUTO_DAYS days.
 //
+// A job whose own draft fails (not Claude being down) is left alone by the scheduler for a day (job_triage.ai_failed_at),
+// so it cannot hold up the jobs after it. Suggested parts are replaced in one step (triage_replace_ai_parts), so two
+// drafts at once cannot leave two sets. States and moves: docs/state-machines.md.
+//
 // Secrets: ANTHROPIC_API_KEY (shared with invoice-read). TRIAGE_MODEL optional, default claude-sonnet-5-5.
 // verify_jwt is off so the scheduler can reach it; this file checks every caller itself.
 
@@ -96,6 +100,7 @@ async function claude(system: string, messages: { role: string; content: string 
   if (!r.ok) {
     const t = await r.text().catch(() => "");
     console.error("anthropic", r.status, t.slice(0, 300));
+    if (/credit balance/i.test(t)) throw new Error("Claude is out of credit.");
     throw new Error(r.status === 429 ? "Claude is busy just now. Try again in a minute." : `Claude request failed (${r.status})`);
   }
   const data = await r.json();
@@ -161,21 +166,19 @@ async function draft(job: Row, cfg: { instructions: string }) {
   if (!m) throw new Error("Claude's answer could not be read. Try again.");
   let out: Row;
   try { out = JSON.parse(m[0]); } catch { throw new Error("Claude's answer could not be read. Try again."); }
-  const patch: Row = { summary: s(out.summary, 1200), detail: s(out.detail, 8000), ai_at: new Date().toISOString() };
+  const patch: Row = { summary: s(out.summary, 1200), detail: s(out.detail, 8000), ai_at: new Date().toISOString(), ai_failed_at: null };
   // Only fill in the unit where nobody has typed it; a person's entry always wins.
   for (const k of ["appliance", "brand", "model", "serial"]) if (!s(tri[k]) && s(out[k], 100)) patch[k] = s(out[k], 100);
   await db(`job_triage?job_id=eq.${enc(jobId)}`, { method: "PATCH", body: JSON.stringify(patch) });
   // Replace Claude's earlier suggestions that nobody has decided on; leave people's and decided ones alone.
-  await db(`job_triage_parts?job_id=eq.${enc(jobId)}&source=eq.ai&status=eq.suggested`, { method: "DELETE" });
   const parts = (Array.isArray(out.parts) ? out.parts : []).slice(0, 5).map((p) => p as Row)
     .filter((p) => s(p.description, 200))
     .map((p) => ({
-      job_id: jobId, source: "ai", added_by_name: "Claude",
       part_number: s(p.part_number, 60).toUpperCase().replace(/\s/g, ""),
       description: s(p.description, 200), why: s(p.why, 400) || null,
       qty: Math.min(20, Math.max(1, Math.round(Number(p.qty) || 1))),
     }));
-  if (parts.length) await db("job_triage_parts", { method: "POST", body: JSON.stringify(parts) });
+  await db("rpc/triage_replace_ai_parts", { method: "POST", body: JSON.stringify({ p_job: jobId, p_parts: parts }) });
   await say(jobId, "assistant", patch.summary as string);
   return { summary: patch.summary, parts: parts.length };
 }
@@ -217,11 +220,17 @@ Deno.serve(async (req: Request) => {
       const now = new Date().toISOString(), until = new Date(Date.now() + AUTO_DAYS * 864e5).toISOString();
       const jobs = await db(`jobs?deleted_at=is.null&canceled_at=is.null&scheduled_start=gte.${enc(now)}&scheduled_start=lt.${enc(until)}&work_status=eq.scheduled&select=*&order=scheduled_start&limit=200`);
       const have = new Set((await db("job_triage?ai_at=not.is.null&select=job_id")).map((r) => String(r.job_id)));
-      const todo = jobs.filter((j) => !have.has(String(j.id)) && (s(j.description) || s(j.job_type))).slice(0, AUTO_BATCH);
+      const resting = new Set((await db(`job_triage?ai_failed_at=gt.${enc(new Date(Date.now() - 864e5).toISOString())}&select=job_id`)).map((r) => String(r.job_id)));
+      const todo = jobs.filter((j) => !have.has(String(j.id)) && !resting.has(String(j.id)) && (s(j.description) || s(j.job_type))).slice(0, AUTO_BATCH);
       let done = 0; const errors: string[] = [];
       for (const j of todo) {
         if (room <= 0) break;
-        try { await draft(j, cfg); done++; room--; } catch (e) { errors.push(String((e as Error).message || e).slice(0, 120)); }
+        try { await draft(j, cfg); done++; room--; } catch (e) {
+          const why = String((e as Error).message || e);
+          errors.push(why.slice(0, 120));
+          if (!/failed \((400|413|422)\)|could not be read/.test(why)) break;     // Claude or the database is down: the next would fail too
+          await db(`job_triage?job_id=eq.${enc(String(j.id))}`, { method: "PATCH", body: JSON.stringify({ ai_failed_at: new Date().toISOString() }) });
+        }
       }
       return json({ drafted: done, waiting: Math.max(0, jobs.filter((j) => !have.has(String(j.id))).length - done), errors });
     }

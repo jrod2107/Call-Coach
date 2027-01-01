@@ -15,7 +15,7 @@
 
 export type GHeader = { name: string; value: string };
 export type GPart = { mimeType?: string; filename?: string; headers?: GHeader[]; body?: { data?: string; attachmentId?: string; size?: number }; parts?: GPart[] };
-export type GMeta = { id: string; messageId: string; from: string; fromName: string; subject: string; receivedAt: string };
+export type GMeta = { id: string; messageId: string; from: string; fromName: string; subject: string; receivedAt: string; problem?: string };
 export type GFile = { name: string; media_type: string; data: string };
 
 const SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
@@ -67,6 +67,8 @@ export async function googleTokenForOneMailbox(clientId: string, clientSecret: s
   return String(j.access_token);
 }
 
+// Trouble with one email, not with the sign-in or with Gmail being too busy: those stop the run and cost the email nothing.
+export const oneMailOnly = (e: unknown) => !/^Gmail (401|403|429):|^Google sign-in/.test((e as Error).message);
 async function gmail(token: string, path: string): Promise<Record<string, unknown>> {
   const r = await fetch(`${API}/${path}`, { headers: { Authorization: `Bearer ${token}` } });
   const j = await r.json().catch(() => ({}));
@@ -106,13 +108,23 @@ export async function listSince(token: string, box: string, sinceIso: string, ow
   }
   const oldest = ids.reverse().slice(0, max);          // the list came newest first
   if (ids.length > max) more = true;
-  const msgs: GMeta[] = [];
+  const msgs: GMeta[] = []; let bad = 0, at = sinceIso;
   for (const id of oldest) {
-    const j = await gmail(token, `${enc(box)}/messages/${enc(id)}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Message-ID&metadataHeaders=X-Original-From&metadataHeaders=X-Original-Sender&metadataHeaders=Reply-To`);
+    // One email Gmail cannot show must not hold up the rest: it keeps its place in the line, marked with the problem.
+    let j: Record<string, unknown>;
+    try { j = await gmail(token, `${enc(box)}/messages/${enc(id)}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Message-ID&metadataHeaders=X-Original-From&metadataHeaders=X-Original-Sender&metadataHeaders=Reply-To`); }
+    catch (e) {
+      if (!oneMailOnly(e)) throw e;
+      if (/^Gmail 404:/.test((e as Error).message)) continue;        // deleted since it was listed
+      if (++bad === oldest.length && bad > 1) throw e;               // none could be shown: that is Gmail, not the emails
+      msgs.push({ id, messageId: `gmail-${id}`, from: "", fromName: "", subject: "", receivedAt: at, problem: (e as Error).message });
+      continue;
+    }
     const hs = ((j.payload as GPart)?.headers) || [];
     const who = realSender(hs, ownDomain);
+    at = new Date(Number(j.internalDate || 0)).toISOString();
     msgs.push({ id, messageId: header(hs, "Message-ID").trim().slice(0, 400) || `gmail-${id}`, from: who.address, fromName: who.name.slice(0, 120),
-      subject: header(hs, "Subject").slice(0, 400), receivedAt: new Date(Number(j.internalDate || 0)).toISOString() });
+      subject: header(hs, "Subject").slice(0, 400), receivedAt: at });
   }
   msgs.sort((a, b) => a.receivedAt.localeCompare(b.receivedAt));
   return { msgs, more };

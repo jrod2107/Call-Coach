@@ -102,7 +102,7 @@ const SB=Auth.client();
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>n==null||n===''?'':'$'+Number(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
-const today=()=>new Date().toLocaleDateString('en-CA');
+const today=()=>new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'});
 const addDays=(iso,n)=>{const d=new Date(iso+'T12:00:00');d.setDate(d.getDate()+n);return d.toLocaleDateString('en-CA')};
 const fmtDate=iso=>iso?new Date(String(iso).slice(0,10)+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):'';
 const daysUntil=iso=>Math.round((new Date(iso+'T12:00:00')-new Date(today()+'T12:00:00'))/864e5);
@@ -162,8 +162,11 @@ async function loadVisits(){
 const visitOf=p=>{const d=(S.visits||{})[String(p.job_number||'').trim()];return d&&p.received_on&&d>String(p.received_on).slice(0,10)?d:''};
 const locName=id=>((S.locs||[]).find(l=>l.id===id)||{}).name||'';
 async function upd(id,patch,msg){
-  const {error}=await SB.from('parts').update(patch).eq('id',id);
+  /* A change of status only goes in if the part is still where this screen shows it. */
+  let q=SB.from('parts').update(patch).eq('id',id);const p=part(id);if('status' in patch&&p)q=q.eq('status',p.status);
+  const {data,error}=await q.select('id');
   if(error){toast(error.message,true);return false}
+  if(!data.length){toast('Someone else just changed this part, so your change was not made. The list has been refreshed.',true);await load();return false}
   if(msg)toast(msg);await load();
   if(S.dlg&&S.dlg.type==='part'&&S.dlg.id===id&&'status' in patch)refreshEvents(id);
   return true;
@@ -404,6 +407,7 @@ function dVendors(){
 function renderDlg(){
   const d=$('dlg');if(!S.dlg){if(d.open)d.close();return}
   const needsPart=['part','tostock'].includes(S.dlg.type),p=needsPart?part(S.dlg.id):null;
+  if(p)S.dlg.base=p;      /* the part as drawn, to tell what this person changed */
   if(needsPart&&!p){S.dlg=null;if(d.open)d.close();return}
   d.innerHTML=S.dlg.type==='part'?dPart(p):S.dlg.type==='tostock'?dToStock(p):S.dlg.type==='request'?dRequest():dVendors();
   if(!d.open)d.showModal();
@@ -445,12 +449,19 @@ const A={
     if(await upd(p.id,{status:'received',received_on:today(),return_by:rd!=null?addDays(today(),rd):null},`Received ${p.tag}. Print its tag and put it with job #${p.job_number}.`)){S.tab='received';render();openPart(p.id)}},
   setstatus:async d=>{const p=part(d.id),el=$('pf-status'),to=el&&el.value;if(!p||!to||to===p.status){toast('Pick a different status first.',true);return}
     const t=today(),patch={status:to};
-    if(['ordered','backordered','shipped','received','installed','returned','credited'].includes(to)&&!p.ordered_on&&p.status==='need_to_order')patch.ordered_on=t;
+    if(['ordered','backordered','shipped','ready_for_pickup','received','installed','returned','credited'].includes(to)&&!p.ordered_on)patch.ordered_on=t;
     if(to==='received'&&!p.received_on){const rd=p.vendors&&p.vendors.return_days;patch.received_on=t;if(!p.return_by&&rd!=null)patch.return_by=addDays(t,rd)}
     if(to==='installed'&&!p.installed_on)patch.installed_on=t;
     if(to==='returned'&&!p.returned_on)patch.returned_on=t;
     if(to==='credited'&&!p.credited_on)patch.credited_on=t;
     if(to==='backordered')patch.eta=null;
+    /* Moved back: the dates of the steps it has not reached any more go. */
+    const back=['need_to_order','ordered','backordered','shipped','ready_for_pickup'].includes(to),clear=k=>{if(p[k])patch[k]=null};
+    if(to==='need_to_order')clear('ordered_on');
+    if(back){clear('received_on');clear('return_by')}
+    if(back||to==='received')clear('installed_on');
+    if(back||['received','installed'].includes(to))clear('returned_on');
+    if(back||['received','installed','returned'].includes(to))clear('credited_on');
     const tab=(TABS.find(x=>x[2].includes(to))||[])[0];
     if(await upd(p.id,patch,`${p.tag} moved to ${LABEL[to]}.`+(tab?` It is under ${TABS.find(x=>x[0]===tab)[1]}.`:''))&&tab){S.tab=tab;render()}},
   lsearch:async d=>{const p=part(d.id),q=(($('pf-lq')||{}).value||'').trim(),L=S.link={id:p.id,q,hits:null,msg:'',busy:false};
@@ -485,6 +496,9 @@ const A={
   save:async d=>{const p=part(d.id),v=k=>{const el=$('pf-'+k);return el?el.value.trim():''},n=k=>v(k)===''?null:Number(v(k));
     const patch=office()?{description:v('description'),qty:Math.max(1,parseInt(v('qty'),10)||1),vendor_id:v('vendor_id')||null,vendor_other:v('vendor_other')||null,po_number:v('po_number')||null,vendor_order_no:v('vendor_order_no')||null,
       tracking_number:v('tracking_number')||null,eta:v('eta')||null,list_price:n('list_price'),cost:n('cost'),sell_price:n('sell_price'),bin:v('bin')||null,notes:v('notes')||null,location_id:v('location_id')||null,triage:!!($('pf-triage')||{}).checked}:{notes:v('notes')||null,location_id:v('location_id')||null};
+    /* Only what this person changed, so an old screen never puts back old values. */
+    const was=(S.dlg&&S.dlg.base)||p;for(const k of Object.keys(patch))if(String(patch[k]==null?'':patch[k])===String(was[k]==null?'':was[k]))delete patch[k];
+    if(!Object.keys(patch).length){toast('Nothing was changed.');closeDlg();return}
     if(office()&&patch.tracking_number&&!p.tracking_number&&['ordered','backordered'].includes(p.status))patch.status='shipped';
     if(await upd(p.id,patch,patch.status==='shipped'?'Saved. Tracking added, so the part moved to Shipped.':'Saved.'))closeDlg()},
   hsearch:async()=>{const r=S.req,q=(r.hq||'').trim();if(q.length<2){r.msg='Type at least two letters or digits.';renderDlg();return}

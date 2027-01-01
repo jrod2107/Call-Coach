@@ -1,5 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { googleToken, googleTokenForOneMailbox, listSince, readFull } from "./gmail.ts";
+import { googleToken, googleTokenForOneMailbox, listSince, oneMailOnly, readFull } from "./gmail.ts";
 
 // Collects work-order emails from the office mailbox and saves each one as a DRAFT work order for a person to review.
 // Runs every 10 minutes from the database scheduler (see the *work_order_mail_collector migration). An admin can also
@@ -34,6 +34,9 @@ import { googleToken, googleTokenForOneMailbox, listSince, readFull } from "./gm
 // list is not a secret. Each inbox must also be inside the app's Exchange scope, or Microsoft refuses it.
 // One inbox failing (not in scope, removed) does not stop the others; it is reported as a problem.
 // Until those are set the function answers {configured:false} and does nothing.
+
+// One run at a time (collector_config "run_lease"), and one work order per email (work_orders.mail_message_id).
+// States and moves: docs/state-machines.md.
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -74,6 +77,17 @@ async function config(): Promise<Record<string, string>> {
 const setConfig = (key: string, value: string) =>
   db("collector_config?on_conflict=key", { method: "POST", headers: { Prefer: "resolution=merge-duplicates" }, body: JSON.stringify({ key, value, updated_at: new Date().toISOString() }) });
 
+// Only one run at a time. A run that dies frees the way after ten minutes, longer than a run can last.
+async function takeLease(): Promise<string | null> {
+  const id = crypto.randomUUID(), old = new Date(Date.now() - 10 * 60_000).toISOString();
+  const got = await db(`collector_config?key=eq.run_lease&updated_at=lt.${enc(old)}`, {
+    method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ value: id, updated_at: new Date().toISOString() }) });
+  if (got.length) return id;
+  return (await db("collector_config?key=eq.run_lease&select=key")).length ? null : id;
+}
+const freeLease = (id: string) => db(`collector_config?key=eq.run_lease&value=eq.${id}`, {
+  method: "PATCH", body: JSON.stringify({ value: "", updated_at: new Date(0).toISOString() }) }).catch((e) => console.error("lease", (e as Error).message));
+
 async function isAdmin(req: Request): Promise<boolean> {
   const jwt = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
   if (!jwt.startsWith("eyJ")) return false;
@@ -100,15 +114,17 @@ async function logMail(m: Mail, o: Outcome, attempts = 1) {
 }
 
 // Finds a work order we already hold for this sender's number. A company name can be worded differently between
-// two emails, so an earlier email from the same sending domain also counts as a match.
+// two emails, so an earlier email from the same sending domain also counts as a match. One that is still open comes
+// before a cancelled one.
 async function findWorkOrder(ref: string, name: string, domain: string): Promise<Row | null> {
-  const rows = await db(`work_orders?source_ref=eq.${enc(ref)}&select=id,ref,source_name&order=created_at.asc&limit=20`);
+  const rows = await db(`work_orders?source_ref=eq.${enc(ref)}&select=id,ref,source_name,status&order=created_at.asc&limit=20`);
+  rows.sort((a, b) => Number(a.status === "cancelled") - Number(b.status === "cancelled"));
   if (!rows.length) return null;
   const byName = name && rows.find((w) => String(w.source_name).trim().toLowerCase() === name.toLowerCase());
   if (byName) return byName;
   const ids = rows.map((w) => `"${w.id}"`).join(",");
-  const prior = await db(`work_order_mail?work_order_id=in.(${ids})&sender=ilike.${enc("*@" + domain)}&select=work_order_id&limit=1`);
-  if (prior.length) return rows.find((w) => w.id === prior[0].work_order_id) ?? null;
+  const prior = await db(`work_order_mail?work_order_id=in.(${ids})&sender=ilike.${enc("*@" + domain)}&select=work_order_id`);
+  if (prior.length) return rows.find((w) => prior.some((p) => p.work_order_id === w.id)) ?? null;
   return !name && rows.length === 1 ? rows[0] : null;
 }
 // ---------- Companies (Settings: companies that send work orders) ----------
@@ -206,6 +222,10 @@ async function ingest(m: Mail, token: string, list: Company[]): Promise<Outcome>
     const at = new Date(m.receivedAt).getTime();
     const sameSend = got.some((g) => Math.abs(new Date(String(g.received_at)).getTime() - at) < 30 * 60_000);
     if (sameSend) return { outcome: "duplicate", detail: "Same work order, sent to another inbox as well", work_order_id: String(existing.id), ref: String(existing.ref) };
+  }
+  // Sent again after it was cancelled: they may want it after all, so a person looks at it as a new draft.
+  const again = existing?.status === "cancelled" ? `${existing.ref} had the same work order number and was cancelled. Check before confirming.` : "";
+  if (existing && !again) {
     await addNote(existing.id, `The same work order arrived by email again from ${sender}. Nothing was changed.`);
     return { outcome: "duplicate", work_order_id: String(existing.id), ref: String(existing.ref) };
   }
@@ -239,7 +259,7 @@ async function ingest(m: Mail, token: string, list: Company[]): Promise<Outcome>
       street: orNull(d.street, 160), unit: orNull(d.unit, 40), city: orNull(d.city, 80), zip: orNull(d.zip, 12),
       appliance: orNull(d.appliance, 120), issue: orNull(d.issue, 4000),
       original_text: [m.subject ? "Subject: " + stripLinks(m.subject) : "", text].filter(Boolean).join("\n\n").slice(0, 20_000) || null,
-      nte: nte !== null && isFinite(nte) && nte >= 0 ? nte : null, notes: [zn, notes].filter(Boolean).join("\n") || null, created_by_name: WHO,
+      nte: nte !== null && isFinite(nte) && nte >= 0 ? nte : null, notes: [again, zn, notes].filter(Boolean).join("\n") || null, created_by_name: WHO, mail_message_id: m.messageId,
       ...(zone ? { zone_check: zone } : {}),
     }),
   });
@@ -286,7 +306,7 @@ async function bareDraft(m: Mail, list: Company[], why: string): Promise<Outcome
       contact_name: "", issue: orNull(stripLinks(m.subject), 400),
       original_text: [m.subject ? "Subject: " + stripLinks(m.subject) : "", text].filter(Boolean).join("\n\n").slice(0, 20_000) || null,
       notes: `${BARE_NOTE} Read the original and fill in the contact, address, appliance and problem. It may also be a follow-up or a repeat of one already here: check before confirming. (${why.slice(0, 120)})`,
-      created_by_name: WHO,
+      created_by_name: WHO, mail_message_id: m.messageId,
     }),
   });
   await saveFiles(w, m);
@@ -298,10 +318,19 @@ const READER_DOWN = /^reader (402|429)\b|Claude request failed \((401|403|429|5\
 let readerDown = "";   // set when the AI reader is not answering; the run says so
 
 // Reads one email, with retries counted in work_order_mail. Returns false when the run should stop and try again later.
-async function handle(m: Mail, token: string, tally: Record<string, number>, list: Company[]): Promise<boolean> {
+// "cannotOpen" is why the mailbox would not give the email itself; that counts as a failed try too.
+async function handle(m: Mail, token: string, tally: Record<string, number>, list: Company[], cannotOpen = ""): Promise<boolean> {
   const prior = await db(`work_order_mail?message_id=eq.${enc(m.messageId)}&select=attempts`);
   const attempts = (prior.length ? Number(prior[0].attempts) : 0) + 1;
   try {
+    // A draft already made from this email, by a run that stopped before it could log it.
+    const [made] = await db(`work_orders?mail_message_id=eq.${enc(m.messageId)}&select=id,ref`);
+    if (made) {
+      if (m.files.length && !(await db(`work_order_files?work_order_id=eq.${made.id}&select=id&limit=1`)).length) await saveFiles(made, m);
+      await logMail(m, { outcome: "draft", work_order_id: String(made.id), ref: String(made.ref) }, attempts);
+      return true;
+    }
+    if (cannotOpen) throw new Error(cannotOpen);
     const o = await ingest(m, token, list);
     await logMail(m, o, attempts);
     tally[o.outcome] = (tally[o.outcome] || 0) + 1;
@@ -375,6 +404,11 @@ Deno.serve(async (req: Request) => {
     return json({ test: true, tally });
   }
 
+  const lease = await takeLease().catch((e) => { console.error("lease", (e as Error).message); return null; });
+  if (!lease) return json({ configured: true, busy: true, message: "The mailbox is being checked right now. Look again in a minute." });
+  try { cfg = await config(); return await collect(); } finally { await freeLease(lease); }
+
+  async function collect(): Promise<Response> {
   // ---- Google Workspace ----
   const saEmail = Deno.env.get("GOOGLE_SA_EMAIL"), saKey = Deno.env.get("GOOGLE_SA_PRIVATE_KEY");
   const gBoxes = (cfg.google_mailbox || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
@@ -398,15 +432,30 @@ Deno.serve(async (req: Request) => {
         let wm = since, stopped = false;
         for (const g of page.msgs) {
           seen++;
+          if (g.problem) {
+            // Who sent it is unknown, so it never becomes a draft. After three tries it is reported and the rest goes on.
+            const [prior] = await db(`work_order_mail?message_id=eq.${enc(g.messageId)}&select=attempts`);
+            const tries = Number(prior?.attempts || 0) + 1;
+            if (tries > MAX_ATTEMPTS) continue;
+            await logMail({ ...g, mailbox: box, text: "", files: [] }, { outcome: "error", detail: `This email could not be opened. Look for it in the mailbox. ${g.problem}` }, tries);
+            if (tries < MAX_ATTEMPTS) { stopped = true; more = true; break; }
+            tally.error = (tally.error || 0) + 1;
+            continue;
+          }
           if (g.from && known(g.from)) {
             const prior = await db(`work_order_mail?message_id=eq.${enc(g.messageId)}&select=outcome,attempts`);
             const done = prior.length && (prior[0].outcome !== "error" || Number(prior[0].attempts) >= MAX_ATTEMPTS);
             if (!done) {
               if (read >= PER_RUN) { stopped = true; more = true; break; }
-              const full = await readFull(token, who, g.id, READABLE);
+              let cannotOpen = "";
+              const full = await readFull(token, who, g.id, READABLE).catch((e) => {
+                if (!oneMailOnly(e)) throw e;
+                cannotOpen = (e as Error).message;
+                return { subject: g.subject, text: "", receivedAt: g.receivedAt, files: [] };
+              });
               read++;
               const ok = await handle({ messageId: g.messageId, mailbox: box, from: g.from, fromName: g.fromName, subject: clean(full.subject || g.subject, 400),
-                text: full.text, receivedAt: full.receivedAt || g.receivedAt, files: full.files }, cfg.token, tally, list);
+                text: full.text, receivedAt: full.receivedAt || g.receivedAt, files: full.files }, cfg.token, tally, list, cannotOpen);
               if (!ok) { stopped = true; more = true; break; }
             }
           }
@@ -485,5 +534,6 @@ Deno.serve(async (req: Request) => {
     console.error("collect", (e as Error).message);
     await setConfig("last_run", JSON.stringify({ at: new Date().toISOString(), ok: false, error: (e as Error).message.slice(0, 300) })).catch(() => {});
     return json({ configured: true, error: (e as Error).message }, 502);
+  }
   }
 });

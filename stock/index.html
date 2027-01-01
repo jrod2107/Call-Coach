@@ -114,7 +114,7 @@ const SB=Auth.client();
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>n==null||n===''?'':'$'+Number(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
-const today=()=>new Date().toLocaleDateString('en-CA');
+const today=()=>new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'});
 const fmtDate=iso=>iso?new Date(String(iso).slice(0,10)+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):'';
 const numOrNull=v=>{v=String(v==null?'':v).trim();if(v==='')return null;const n=Number(v);return isFinite(n)&&n>=0?n:null};
 const sum=(a,f)=>a.reduce((t,x)=>t+(Number(f(x))||0),0);
@@ -171,8 +171,8 @@ async function load(){
 }
 /* Change one part, but only if it is still in the state we think it is. If someone else got there first, nothing is
    changed and the list reloads. This is what stops two people taking the same part. */
-async function updItem(id,from,patch,msg){
-  const {data,error}=await SB.from('stock_items').update(patch).eq('id',id).in('status',from).select('id');
+async function updItem(id,from,patch,msg,seen){
+  const {data,error}=await SB.from('stock_items').update(patch).eq('id',id).in('status',from).match(seen||{}).select('id');
   if(error){toast(error.message,true);return false}
   if(!data.length){toast('Someone else just changed that part. The list has been refreshed.',true);await load();return false}
   if(msg)toast(msg);await load();return true;
@@ -636,9 +636,10 @@ const A={
   print:d=>printTags([item(d.id)]),
   hold:async d=>{const job=jobFrom('u-job');if(!job){toast('Type the job number first.',true);return}
     await updItem(d.id,['in_stock'],{status:'held',held_job:job},`Held for job #${job}. Nobody else can take it now.`)},
-  release:async d=>{await updItem(d.id,['held'],{status:'in_stock'},'Hold released. It is available again.')},
+  release:async d=>{const u=item(d.id);await updItem(d.id,['held'],{status:'in_stock'},'Hold released. It is available again.',u&&u.held_job?{held_job:u.held_job}:null)},
   use:async d=>{const u=item(d.id),job=u.status==='held'?u.held_job:jobFrom('u-job');if(!job){toast('Type the job number first.',true);return}
-    if(await updItem(d.id,ACTIVE,{status:'used',used_job:job,used_on:today()},`${u.tag} used on job #${job}.`+restockNote(u))){S.dlg.unit=null;renderDlg()}},
+    /* Held for one job never goes to another: it must still be free, or still held for the job shown. */
+    if(await updItem(d.id,[u.status],{status:'used',used_job:job,used_on:today()},`${u.tag} used on job #${job}.`+restockNote(u),u.status==='held'?{held_job:u.held_job}:null)){S.dlg.unit=null;renderDlg()}},
   holdone:async d=>{const job=jobFrom('g-job'),u=pickOne(d.pn);if(!job){toast('Type the job number first.',true);return}if(!u)return;
     await updItem(u.id,['in_stock'],{status:'held',held_job:job},`${u.tag} held for job #${job}. Nobody else can take it now.`)},
   useone:async d=>{const job=jobFrom('g-job'),u=pickOne(d.pn);if(!job){toast('Type the job number first.',true);return}if(!u)return;

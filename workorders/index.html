@@ -112,7 +112,7 @@ const SB=Auth.client();
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>n==null||n===''?'':'$'+Number(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
-const today=()=>new Date().toLocaleDateString('en-CA');
+const today=()=>new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'});
 const fmtDate=iso=>iso?new Date(String(iso).slice(0,10)+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):'';
 const fmtWhen=iso=>iso?new Date(iso).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/Chicago'}):'';
 const daysSince=iso=>Math.max(0,Math.round((new Date(today()+'T12:00:00')-new Date(String(iso).slice(0,10)+'T12:00:00'))/864e5));
@@ -218,12 +218,17 @@ async function hcp(action,payload){
     body:JSON.stringify({action,payload:payload||{}})});
   let j=null;try{j=await r.json()}catch(e){}
   if(r.status===401)throw new Error('Your sign-in expired. Reload the page and sign in again.');
-  if(!r.ok)throw new Error((j&&j.error)||('Error '+r.status));
+  if(!r.ok)throw Object.assign(new Error((j&&j.error)||('Error '+r.status)),{status:r.status});
   return j;
 }
+/* Only what this person changed since they opened it, so an old screen never puts back old values. */
+const changed=(now,was)=>Object.fromEntries(Object.entries(now).filter(([k,v])=>String(v==null?'':v)!==String(was[k]==null?'':was[k])));
 async function upd(id,patch,msg){
-  const {error}=await SB.from('work_orders').update(patch).eq('id',id);
+  /* A change of status only goes in if the work order is still where this screen shows it. */
+  let q=SB.from('work_orders').update(patch).eq('id',id);const w=wo(id);if('status' in patch&&w)q=q.eq('status',w.status);
+  const {data,error}=await q.select('id');
   if(error){toast(/can link a work order to an existing job/.test(error.message)?'Only office accounts can link a work order to a job that was already booked.':/booked_needs_intake/.test(error.message)?'A work order can only be booked or closed after its intake is linked.':error.message,true);return false}
+  if(!data.length){toast('Someone else just changed this work order, so your change was not made. The list has been refreshed.',true);await load();return false}
   if(msg)toast(msg);await load();return true;
 }
 
@@ -396,7 +401,8 @@ function preJob(w){const P=S.ph&&S.ph.id===w.id?S.ph:null;
     ${P.busy&&!P.ready?'Checking Housecall Pro for this customer…':`<div>${who}</div>
     <div style="margin-top:4px">Job: unscheduled, tagged Work order and Not reached yet, with the work order details as a note.${n.isPM?'':' This company is not a property manager in Settings, so the name is used as written.'}</div>
     ${!digits(w.contact_phone)?'<div style="margin-top:4px">There is no phone number on this work order. Housecall Pro will have no way to text them.</div>':''}
-    <div class="row" style="margin-top:10px"><button class="primary" data-a="phmake" data-id="${w.id}" ${P.busy?'disabled':''}>${P.busy?'Creating…':'Create the job in Housecall Pro'}</button><button data-a="phcancel">Cancel</button></div>`}
+    <div class="row" style="margin-top:10px">${P.check?`<button class="primary" data-a="phmake" data-force="1" data-id="${w.id}" ${P.busy?'disabled':''}>${P.busy?'Creating…':'I checked and it is not there: create the job'}</button>`
+      :`<button class="primary" data-a="phmake" data-id="${w.id}" ${P.busy?'disabled':''}>${P.busy?'Creating…':'Create the job in Housecall Pro'}</button>`}<button data-a="phcancel">Cancel</button></div>`}
     ${P.msg?`<div class="notice bad" style="margin-top:8px">${esc(P.msg)}</div>`:''}</div>`}
 function woNoteText(w){const co=coFor(w.source_name);
   return ['WORK ORDER: tenant not reached yet. Details below are from the work order only.',
@@ -519,19 +525,27 @@ function renderDlg(){const d=$('dlg');if(!S.dlg){if(d.open)d.close();return}
   d.innerHTML=dWo();if(wasOpen){const n=d.querySelector('details');if(n)n.open=true}
   if(!d.open)d.showModal();d.scrollTop=top}
 function closeDlg(){S.dlg=null;S.stat=null;S.dupJob=null;S.edit=null;S.procEdit=null;S.hj=freshHj();S.ph=null;S.events=[];S.files=[];S.evnote='';const d=$('dlg');if(d.open)d.close()}
-const cleaned=()=>{const E=S.edit,t=k=>String(E[k]==null?'':E[k]).trim()||null;
+const cleaned=(E=S.edit)=>{const t=k=>String(E[k]==null?'':E[k]).trim()||null;
   return {source_kind:E.source_kind,source_name:String(E.source_name||'').trim(),source_ref:t('source_ref'),received_via:E.received_via,received_on:E.received_on||today(),portal_note:t('portal_note'),
     contact_name:String(E.contact_name||'').trim(),contact_phone:t('contact_phone'),contact_phone2:t('contact_phone2'),contact_email:t('contact_email'),street:t('street'),unit:t('unit'),city:t('city'),zip:t('zip'),
     appliance:t('appliance'),issue:t('issue'),original_text:t('original_text'),nte:numOrNull(E.nte),notes:t('notes')}};
+const billing=(E=S.edit)=>({approval:E.approval,approval_amount:numOrNull(E.approval_amount),invoice_number:String(E.invoice_number||'').trim()||null,invoice_amount:numOrNull(E.invoice_amount),
+  invoice_sent_on:E.invoice_sent_on||null,paid_on:E.paid_on||null,portal_updated:!!E.portal_updated,hcp_job_number:String(E.hcp_job_number||'').trim()||null});
+/* The job number was just set by a button: it is not an edit of this person's any more. */
+const jobNo=n=>{if(S.edit)S.edit.hcp_job_number=n;if(S.base)S.base.hcp_job_number=n};
 
 /* ---------- actions ---------- */
+/* The customer already in Housecall Pro with this phone: the customer, null when there is none, undefined when it could not be checked. */
+async function phFind(w){const ph=digits(w.contact_phone);if(ph.length<10)return null;
+  try{const r=await hcp('customer_search',{q:ph});return ((r&&r.customers)||[]).find(c=>[c.mobile_number,c.home_number,c.work_number].some(x=>digits(x).slice(-10)===ph.slice(-10)))||null}
+  catch(e){if(S.ph&&S.ph.id===w.id){S.ph.msg='Could not check Housecall Pro for this customer: '+e.message;S.ph.busy=false;renderDlg()}return undefined}}
 const A={
   tab:d=>{S.tab=d.t;render()},
   refresh:()=>load(),
   signout:async()=>{await Auth.signOut()},
   close:()=>closeDlg(),
   new:()=>{S.imp={busy:false,msg:'',tone:'',file:null};S.edit=Object.assign({},BLANK,{received_on:today()});S.dlg={type:'wo',id:null};renderDlg()},
-  open:d=>{const w=wo(d.id);S.edit=Object.assign({},BLANK,Object.fromEntries(Object.entries(w).map(([k,v])=>[k,v==null?'':v])));S.events=[];S.files=[];S.evnote='';S.dlg={type:'wo',id:d.id};renderDlg();loadDetail(d.id)},
+  open:d=>{const w=wo(d.id);S.edit=Object.assign({},BLANK,Object.fromEntries(Object.entries(w).map(([k,v])=>[k,v==null?'':v])));S.base=Object.assign({},S.edit);S.events=[];S.files=[];S.evnote='';S.dlg={type:'wo',id:d.id};renderDlg();loadDetail(d.id)},
   create:async()=>{if(S.busy)return;const row=cleaned();
     if(!row.source_name){toast('Type the company that sent it.',true);return}
     if(!row.contact_name&&!row.contact_phone){toast('Add the name or phone of the person to contact.',true);return}
@@ -566,25 +580,25 @@ const A={
         i.tone=un.length?'':'good';i.msg='Filled in from the '+(i.file?'attachment':'email')+'. Check every field before saving.'+(un.length?' It was not sure about: '+un.join(', ')+'.':'')}
     }catch(e){i.tone='bad';i.msg='Could not read it: '+e.message+' You can still type the details in.'}
     i.busy=false;renderDlg()},
-  save:async d=>{if(S.busy)return;const E=S.edit,w=wo(d.id),row=cleaned();
+  save:async d=>{if(S.busy)return;const w=wo(d.id),row=cleaned();
     if(!row.source_name){toast('The company that sent it cannot be blank.',true);return}
-    Object.assign(row,{approval:E.approval,approval_amount:numOrNull(E.approval_amount),invoice_number:String(E.invoice_number||'').trim()||null,invoice_amount:numOrNull(E.invoice_amount),
-      invoice_sent_on:E.invoice_sent_on||null,paid_on:E.paid_on||null,portal_updated:!!E.portal_updated,hcp_job_number:String(E.hcp_job_number||'').trim()||null});
+    Object.assign(row,billing());
     if(row.paid_on&&!row.invoice_sent_on){toast('Add the date the invoice was sent before marking it paid.',true);return}
     if(row.invoice_sent_on&&!w.intake_id&&!w.booked_no_intake_by){toast('Link the intake before recording an invoice.',true);return}
-    S.busy=true;renderDlg();const ok=await upd(d.id,row,'Saved.');S.busy=false;if(ok)closeDlg();else renderDlg()},
+    const patch=changed(row,Object.assign(cleaned(S.base),billing(S.base)));if(!Object.keys(patch).length){toast('Nothing was changed.');closeDlg();return}
+    S.busy=true;renderDlg();const ok=await upd(d.id,patch,'Saved.');S.busy=false;if(ok)closeDlg();else renderDlg()},
   log:async d=>{const note=S.evnote.trim()||null;if(d.k==='note'&&!note){toast('Type the note first.',true);return}
     const {error}=await SB.from('work_order_events').insert({work_order_id:d.id,kind:d.k,note});
     if(error){toast(error.message,true);return}
     S.evnote='';const w=wo(d.id);
-    if(w.status==='new'&&d.k!=='note')await SB.from('work_orders').update({status:'contacting'}).eq('id',d.id);
+    if(w.status==='new'&&d.k!=='note')await SB.from('work_orders').update({status:'contacting'}).eq('id',d.id).eq('status','new');
     toast(EV[d.k]+' logged.');await load();loadDetail(d.id)},
   link:async d=>{const job=String(S.edit.hcp_job_number||'').trim()||null;
-    if(await upd(d.id,{status:'booked',intake_id:d.intake,hcp_job_number:job},'Booked. The intake is linked to this work order.')){S.edit.hcp_job_number=job||'';S.tab='booked';render();loadDetail(d.id)}},
+    if(await upd(d.id,{status:'booked',intake_id:d.intake,hcp_job_number:job},'Booked. The intake is linked to this work order.')){jobNo(job||'');S.tab='booked';render();loadDetail(d.id)}},
   confirm:async d=>{if(S.busy)return;const row=cleaned();
     if(!row.source_name){toast('The company that sent it cannot be blank.',true);return}
     if(!row.contact_name&&!row.contact_phone){toast('Add the name or phone of the person to contact.',true);return}
-    row.status='new';S.busy=true;renderDlg();const ok=await upd(d.id,row,'Confirmed. It is now under To book.');S.busy=false;if(ok){closeDlg();S.tab='tobook';render()}else renderDlg()},
+    const patch=Object.assign(changed(row,cleaned(S.base)),{status:'new'});S.busy=true;renderDlg();const ok=await upd(d.id,patch,'Confirmed. It is now under To book.');S.busy=false;if(ok){closeDlg();S.tab='tobook';render()}else renderDlg()},
   hjfind:async()=>{const h=S.hj,q=(($('hjq')||{}).value||'').trim();h.q=q;h.hits=null;
     if(q.length<2){h.msg='Type a job number, or at least two letters of the name or city.';renderDlg();return}
     const safe=q.replace(/[%,()*\\]/g,' ').trim();h.busy=true;h.msg='';renderDlg();
@@ -596,30 +610,47 @@ const A={
   hjmatch:d=>{const j=S.recent.find(x=>String(x.job_number)===d.job);if(!j)return;S.hj.pick=j;S.hj.ack=false;renderDlg();const b=$('hjbox');if(b)b.scrollIntoView({block:'start'})},
   hjhcp:()=>{S.hj.hcp=true;renderDlg()},
   phprev:async d=>{const w=wo(d.id);if(!w)return;S.ph={id:w.id,busy:true};renderDlg();
-    const ph=digits(w.contact_phone);let cust=null;
-    if(ph.length>=10){try{const r=await hcp('customer_search',{q:ph});cust=((r&&r.customers)||[]).find(c=>[c.mobile_number,c.home_number,c.work_number].some(x=>digits(x).slice(-10)===ph.slice(-10)))||null}
-      catch(e){S.ph.msg='Could not check Housecall Pro for this customer: '+e.message;S.ph.busy=false;renderDlg();return}}
+    const cust=await phFind(w);if(cust===undefined)return;
     if(!S.ph||S.ph.id!==w.id)return;S.ph=Object.assign(S.ph,{busy:false,ready:true,cust});renderDlg()},
   phcancel:()=>{S.ph=null;renderDlg()},
+  /* Making the job takes several steps outside the Hub, so the work order is claimed first (job_make_started_at): a second
+     person is stopped. The claim is let go when the job was surely not made, and kept when nobody can tell. */
   phmake:async d=>{const w=wo(d.id),P=S.ph;if(!w||!P||P.busy||w.hcp_job_number)return;P.busy=true;P.msg='';renderDlg();
     const n=hcpNaming(w),a={street:String(w.street||'').trim(),street_line_2:String(w.unit||'').trim()||null,city:String(w.city||'').trim(),state:'TX',zip:String(w.zip||'').trim(),country:'US'};
-    try{let cid,aid;
-      if(P.cust){cid=P.cust.id;const k=s=>String(s||'').toLowerCase().replace(/[^a-z0-9]/g,'');
-        const m=(P.cust.addresses||[]).find(x=>k(x.street).startsWith(k(a.street).slice(0,8))&&k(a.street));
-        aid=m?m.id:(await hcp('address_create',{customer_id:cid,address:a})).id}
-      else{const c=await hcp('customer_create',{customer:{first_name:n.first||null,last_name:n.last||null,email:String(w.contact_email||'').trim()||null,
-          mobile_number:digits(w.contact_phone)||null,notifications_enabled:false,tags:n.tags,addresses:[a]}});
-        cid=c.id;aid=(c.addresses&&c.addresses[0]&&c.addresses[0].id)||(await hcp('address_create',{customer_id:cid,address:a})).id}
-      const job=await hcp('job_create',{job:{customer_id:cid,address_id:aid,notes:woNoteText(w),tags:['Work order','Not reached yet'].concat(n.isPM?['Property management']:[])}});
+    const stop=(msg,check)=>{if(S.ph){S.ph.busy=false;S.ph.msg=msg;S.ph.check=!!check}renderDlg()};
+    let q=SB.from('work_orders').update({job_make_started_at:new Date().toISOString()}).eq('id',w.id).is('hcp_job_number',null).in('status',['new','contacting']);
+    q=d.force&&P.seen?q.eq('job_make_started_at',P.seen):q.is('job_make_started_at',null);
+    const c=await q.select('job_make_started_at');
+    if(c.error){stop('It was not started: '+c.error.message);return}
+    if(!c.data.length){await load();const now=wo(d.id);
+      if(!now||now.hcp_job_number||!now.job_make_started_at||!S.ph){S.ph=null;toast('Someone else just changed this work order. It has been refreshed.',true);renderDlg();return}
+      S.ph.seen=now.job_make_started_at;stop('Someone started adding this to Housecall Pro at '+fmtWhen(now.job_make_started_at)+' and it did not finish yet. Look in Housecall Pro for the job first. If it is there, link it below.',true);return}
+    const mine=c.data[0].job_make_started_at,free=()=>SB.from('work_orders').update({job_make_started_at:null}).eq('id',w.id).eq('job_make_started_at',mine);
+    let asked=false;
+    try{
+      if(P.recheck){const f=await phFind(w);if(f===undefined){await free();return}P.cust=f;P.recheck=false}
+      if(!P.made){let cid,aid;
+        if(P.cust){cid=P.cust.id;const k=s=>String(s||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+          const m=(P.cust.addresses||[]).find(x=>k(x.street).startsWith(k(a.street).slice(0,8))&&k(a.street));
+          aid=m?m.id:(await hcp('address_create',{customer_id:cid,address:a})).id}
+        else{P.recheck=true;const c=await hcp('customer_create',{customer:{first_name:n.first||null,last_name:n.last||null,email:String(w.contact_email||'').trim()||null,
+            mobile_number:digits(w.contact_phone)||null,notifications_enabled:false,tags:n.tags,addresses:[a]}});
+          P.cust=c;P.recheck=false;cid=c.id;aid=(c.addresses&&c.addresses[0]&&c.addresses[0].id)||(await hcp('address_create',{customer_id:cid,address:a})).id}
+        P.made={cid,aid}}
+      asked=true;
+      const job=await hcp('job_create',{job:{customer_id:P.made.cid,address_id:P.made.aid,notes:woNoteText(w),tags:['Work order','Not reached yet'].concat(n.isPM?['Property management']:[])}});
       const num=String(job.invoice_number||'');let warn='';
       try{await hcp('line_items_bulk',{job_id:job.id,line_items:[{name:(w.appliance||'Service call')+' (not reached yet)',quantity:1,unit_price:0,kind:'labor',
         description:'Tenant not reached yet. From the '+(w.source_name||'')+' work order'+(w.source_ref?' '+w.source_ref:'')+(w.issue?': '+String(w.issue).slice(0,300):'.')}],append:false})}
       catch(e){warn=' The line item did not save; the details are in the job note.'}
-      const ok=await upd(w.id,{hcp_job_number:num||null},'');
+      const ok=await upd(w.id,Object.assign({hcp_job_number:num||null},num?{job_make_started_at:null}:{}),'');
       await SB.from('work_order_events').insert({work_order_id:w.id,kind:'note',note:'Added to Housecall Pro as job #'+num+' before the tenant was reached.'});
       S.ph=null;toast(ok?'Job #'+num+' is in Housecall Pro, unscheduled.'+warn:'Job #'+num+' was made in Housecall Pro, but this work order could not be updated. Type the job number into it.',!ok||!!warn);
-      if(S.edit)S.edit.hcp_job_number=num;renderDlg();loadDetail(w.id)}
-    catch(e){if(S.ph){S.ph.busy=false;S.ph.msg='It did not save: '+e.message+'. Check Housecall Pro before trying again, in case part of it was made.'}renderDlg()}},
+      if(ok)jobNo(num);renderDlg();loadDetail(w.id)}
+    catch(e){
+      const sure=!asked||(e.status>=400&&e.status<500&&e.status!==409)||e.status===503;
+      if(sure){await free();stop('It did not save: '+e.message+(P.recheck?' The customer may have been made. The next try looks for them first.':' Nothing was added as a job. You can try again.'));return}
+      P.seen=mine;stop('Housecall Pro did not say whether the job was made: '+e.message+' Look for it in Housecall Pro first. If it is there, link it below.',true)}},
   hjsearch:async()=>{const h=S.hj,q=($('hjhq')||{}).value||'';h.hq=q.trim();if(h.hq.length<3){h.msg='Type at least three letters or digits.';renderDlg();return}
     h.busy=true;h.msg='';h.jobs=null;h.custs=null;renderDlg();
     try{const res=await hcp('customer_search',{q:h.hq});h.custs=(res&&res.customers)||[]}catch(e){h.msg='Housecall Pro search failed: '+e.message}
@@ -636,7 +667,7 @@ const A={
     if(!S.hj.ack){toast('Tick the box to confirm first.',true);return}
     S.busy=true;renderDlg();const ok=await upd(d.id,{status:'booked',hcp_job_number:num,booked_no_intake_by:S.me.display_name||S.me.email||'Admin'},'Linked to job #'+num+'. The work order is under Booked.');S.busy=false;
     if(ok){
-      S.hj=freshHj();S.edit.hcp_job_number=num;S.tab='booked';render();loadDetail(d.id)}else renderDlg()},
+      S.hj=freshHj();jobNo(num);S.tab='booked';render();loadDetail(d.id)}else renderDlg()},
   procedit:()=>{const w=S.dlg&&S.dlg.id?wo(S.dlg.id):null;if(!w||S.me.role!=='admin')return;const p=procFor(w.source_name);
     S.procEdit=p?{id:p.id,name:p.name,process:p.process}:{id:null,name:String(w.source_name||'').trim(),process:''};renderDlg()},
   proccancel:()=>{S.procEdit=null;renderDlg()},
@@ -654,7 +685,8 @@ const A={
     try{const r=await fetch(CFG.supabaseUrl+'/functions/v1/work-order-collect',{method:'POST',
         headers:{'Content-Type':'application/json','Authorization':'Bearer '+S.session.access_token,'apikey':CFG.supabaseAnonKey},body:'{}'});
       const j=await r.json().catch(()=>null);if(!j)throw new Error('Error '+r.status);
-      if(j.configured===false)m.msg='The mailbox connection is not set up yet, so nothing was checked.';
+      if(j.busy)m.msg='The mailbox is being checked right now. Look again in a minute.';
+      else if(j.configured===false)m.msg='The mailbox connection is not set up yet, so nothing was checked.';
       else if(j.error)m.msg='The mailbox could not be checked: '+j.error;
       else{const t=j.tally||{};m.msg=`Checked the mailbox. New to review: ${t.draft||0}. Already here: ${t.duplicate||0}. Follow-ups added as notes: ${t.update||0}. Other emails skipped: ${t.ignored||0}.`
         +(t.error?` Could not be read: ${t.error}.`:'')+((j.problems||[]).length?` ${j.problems.length} of ${j.inboxes} inboxes could not be opened: ${j.problems.map(p=>p.split(':')[0]).join(', ')}.`:'')+(j.more?' There is more mail to go through. Press the button again in a minute.':'')}
@@ -663,7 +695,7 @@ const A={
   cancel:async(d,el)=>{if(el.dataset.armed!=='1'){const was=el.textContent;el.dataset.armed='1';el.textContent='Click again to cancel it';el.style.color='var(--bad)';
       setTimeout(()=>{if(el.isConnected){el.dataset.armed='';el.textContent=was;el.style.color=''}},5000);return}
     if(await upd(d.id,{status:'cancelled'},'Work order cancelled. It is under Cancelled.'))closeDlg()},
-  reopen:async d=>{const w=wo(d.id);if(await upd(d.id,{status:w.intake_id||w.booked_no_intake_by?'booked':'contacting'},'Reopened.'))closeDlg()},
+  reopen:async d=>{const w=wo(d.id);if(await upd(d.id,{status:w.cancelled_from==='draft'?'draft':w.intake_id||w.booked_no_intake_by?'booked':'contacting'},w.cancelled_from==='draft'?'Reopened. It is back under To review.':'Reopened.'))closeDlg()},
   setstat:async(d,el)=>{const w=wo(d.id),v=($('wostat')||{}).value;if(!w||!v||v===w.status||S.busy)return;
     if(v==='cancelled'&&el.dataset.armed!=='1'){el.dataset.armed='1';el.textContent='Click again to cancel '+w.ref;el.style.color='var(--bad)';return}
     S.busy=true;const ok=await upd(d.id,{status:v},w.ref+' is now: '+STATUS[v]+'.');S.busy=false;S.stat=null;
@@ -671,7 +703,7 @@ const A={
   unlink:async(d,el)=>{const w=wo(d.id);if(!w)return;
     if(el.dataset.armed!=='1'){el.dataset.armed='1';el.textContent='Click again to unlink job #'+(w.hcp_job_number||'');el.style.color='var(--bad)';return}
     if(w.invoice_sent_on){toast('An invoice is recorded on this work order. Clear the invoice date first.',true);return}
-    if(await upd(d.id,{status:'contacting',hcp_job_number:null,booked_no_intake_by:null},'Unlinked. '+w.ref+' is back under To book.')){S.edit.hcp_job_number='';S.tab='tobook';render();renderDlg();loadDetail(d.id)}},
+    if(await upd(d.id,{status:'contacting',hcp_job_number:null,booked_no_intake_by:null},'Unlinked. '+w.ref+' is back under To book.')){jobNo('');S.tab='tobook';render();renderDlg();loadDetail(d.id)}},
   file:async d=>{const {data,error}=await SB.storage.from('work-orders').createSignedUrl(d.path,300);
     if(error){toast(error.message,true);return}window.open(data.signedUrl,'_blank','noopener')}
 };
