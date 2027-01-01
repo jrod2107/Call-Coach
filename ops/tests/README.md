@@ -16,9 +16,11 @@ Run them after any change to `work-order-collect`.
 # Checks for states and moves
 
 `states/` runs the real database rules, server functions and pages against a throwaway database and pretend outside
-services. What they protect is in `docs/state-machines.md`. The first lines of `states/run.mjs` say what must be installed.
+services, signed in as made-up staff. They never touch the live project. What they protect is in
+`docs/state-machines.md`. The first lines of `states/run.mjs` say what must be installed.
 
 ```
-node ops/tests/states/run.mjs           # everything, about 15 seconds
-node ops/tests/states/run.mjs eod       # one file
+node ops/tests/states/run.mjs                # everything, under a minute
+node ops/tests/states/run.mjs eod            # one file
+node ops/tests/states/run.mjs job-statuses   # what status each job gets, who may change what, and its pages
 ```

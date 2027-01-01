@@ -32,7 +32,7 @@ This file is public (the repository is public). Never put secrets, customer deta
 - Static pages on GitHub Pages, one folder per tool: `home`, `intake`, `tobook`, `schedule`, `jobs`, `eod`,
   `triage`, `workorders`, `pricing`, `zones`, `parts`, `stock`, `settings`. The call coach is the root `index.html`.
 - Shared files at the root: `config.js` (settings), `shell.js` (the menu), `app.css` (the look), `auth.js` (sign-in,
-  the staff profile and the two-step check, used by every signed-in page), `gate.js` (the sign-in screen for pages
+  the staff profile and the two-step check, used by every signed-in page), `jobstatus.js` (job status names and form), `gate.js` (the sign-in screen for pages
   whose content is kept in the database, not on the web host).
 - Supabase project "CA-Hub" (it was first named "Call-Coach-CA"): database, sign-in, server functions (`supabase/functions`), scheduled jobs.
   Every database change is also saved as a file in `supabase/migrations`.
@@ -70,10 +70,22 @@ This file is public (the repository is public). Never put secrets, customer deta
   customer pays nothing; outside it the home owner pays the diagnostic fee and the manufacturer pays the part and
   labor. The page works this out from the address, so "who's paying" is not asked. These calls are booked further
   out: "Best spots" leaves out the first `warrantyMinDays` days (`intake/schedule-settings.js`).
+- Job statuses: every job has one status (Booked waiting to schedule, Scheduled, Confirmed appointment, In progress, Needs a
+  reschedule, Follow up with customer, Work done not paid, Paid and closed, Cancelled, No update), worked out by the
+  database function `job_statuses` from visits, sent End of day reports, parts and Housecall Pro. A booked visit always
+  wins, and what the office sets (`job_status_marks`, with a reason) stands only until something newer happens.
+  `visit_confirmations` holds one answer per visit time, so a moved visit must be confirmed again. Reasons live in
+  `job_status_reasons`; managers edit them in Settings. Names and looks are in `jobstatus.js`, shared by To book and
+  Jobs. Nothing is written back to Housecall Pro. Tests: `ops/tests/states`.
 - Install prices: the list the office may quote lives in `install_prices` (set price, custom with no set price, or
   not offered; supplies are estimates) with the travel and custom-work rules on `pricing_settings`. Everyone on Job
   pricing can read it under "Install prices"; admins edit it under Prices. The prices are typed in, never put in the
   repository. Installs farther out add the area fee minus the base fee; custom work is never priced on the phone.
+- Install referral partners: companies we may send a customer to for an install we do not take on live in
+  `referral_partners`, edited by admins in Settings. Each has a status (not vetted, on probation, approved); the
+  database refuses "approved" until the license check, insurance certificate, two customer references and a test job
+  are on record. Call intake offers only approved partners, on custom installs, and names nobody when there are none.
+  Never write a partner into a page.
 - Roles live in `profiles`: `admin`, `csr` (office), `tech`, `stock`, `pending`. Manager is `csr` with
   `manager = true`. Parts lead is `csr` with `parts_lead = true`: it can cancel a part, receive supplier invoices
   and see the intake "Other" lists, nothing else a manager can. Senior technician is `tech` with `senior = true`.

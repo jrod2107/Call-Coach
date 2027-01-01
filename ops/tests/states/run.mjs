@@ -9,6 +9,7 @@
 //   eod.test.mjs         sending and updating the End of day report
 //   functions.test.mjs   mail collector, job copy, triage, making a job in Housecall Pro
 //   pages.test.mjs       the pages in a real browser
+//   job-statuses*.mjs    the status each job gets, and its pages
 //
 // One file only: node ops/tests/states/run.mjs eod
 // To see how things were before a migration: BEFORE=20261226 node ops/tests/states/guards.test.mjs
